@@ -91,19 +91,11 @@ impl TransferManager {
                     if local_meta.is_dir() {
                         continue;
                     }
-                    let target_exists = sftp.try_exists(&remote_path).await?;
+                    let remote_meta = optional_remote_metadata(&sftp, &remote_path).await?;
                     let part_path = format!("{remote_path}{PART_SUFFIX}");
-                    let part_bytes = if sftp.try_exists(&part_path).await? {
-                        sftp.metadata(&part_path).await?.size.unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    if target_exists || part_bytes > 0 {
-                        let remote_meta = if target_exists {
-                            Some(sftp.metadata(&remote_path).await?)
-                        } else {
-                            None
-                        };
+                    let part_meta = optional_remote_metadata(&sftp, &part_path).await?;
+                    let part_bytes = part_meta.and_then(|m| m.size).unwrap_or(0);
+                    if remote_meta.is_some() || part_bytes > 0 {
                         conflicts.push(TransferConflict {
                             local_path,
                             remote_path,
@@ -384,6 +376,21 @@ impl TransferManager {
     }
 }
 
+async fn optional_remote_metadata(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+) -> Result<Option<russh_sftp::protocol::FileAttributes>, AppError> {
+    match sftp.metadata(path).await {
+        Ok(meta) => Ok(Some(meta)),
+        Err(russh_sftp::client::error::Error::Status(status))
+            if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn ensure_remote_dir(
     sftp: &russh_sftp::client::SftpSession,
     path: &str,
@@ -424,6 +431,9 @@ async fn run_transfer(
             guard.eta_seconds = None;
         }
         Err(err) => {
+            if matches!(err, AppError::Sftp(_)) {
+                sessions.invalidate_sftp(&snap.session_id).await;
+            }
             let mut guard = rt.task.lock().expect("传输任务锁");
             guard.status = if rt.cancelled.load(Ordering::Relaxed) {
                 TransferStatus::Cancelled
@@ -487,10 +497,8 @@ async fn execute_upload(
     let mut local_file = tokio::fs::File::open(&snap.local_path).await?;
     let mut remote_file = if resume_offset > 0 {
         local_file.seek(SeekFrom::Start(resume_offset)).await?;
-        let mut f = sftp
-            .open_with_flags(&part_remote, OpenFlags::WRITE | OpenFlags::APPEND)
-            .await?;
-        let _ = f.seek(SeekFrom::Start(resume_offset)).await;
+        let mut f = sftp.open_with_flags(&part_remote, OpenFlags::WRITE).await?;
+        f.seek(SeekFrom::Start(resume_offset)).await?;
         f
     } else {
         if sftp.try_exists(&part_remote).await? {
@@ -515,7 +523,6 @@ async fn execute_upload(
             return Ok(TransferStatus::Cancelled);
         }
         if rt.paused.load(Ordering::Relaxed) {
-            let _ = remote_file.flush().await;
             let _ = remote_file.close().await;
             return Ok(TransferStatus::Paused);
         }
@@ -534,13 +541,14 @@ async fn execute_upload(
         }
     }
 
-    remote_file.flush().await?;
     remote_file.close().await?;
 
-    if sftp.try_exists(&target_remote).await? {
-        sftp.remove_file(&target_remote).await?;
+    if !sftp.posix_rename(&part_remote, &target_remote).await? {
+        if sftp.try_exists(&target_remote).await? {
+            sftp.remove_file(&target_remote).await?;
+        }
+        sftp.rename(&part_remote, &target_remote).await?;
     }
-    sftp.rename(&part_remote, &target_remote).await?;
 
     update_progress(rt, total, total, resume_offset, started);
 

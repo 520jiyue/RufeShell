@@ -15,6 +15,24 @@ let conflictResolver: ((policy: ConflictPolicy | null) => void) | null = null;
 const completionWaiters = new Map<string, () => void>();
 let onAnyTransferDone: (sessionId: string) => void = () => {};
 
+const TRANSFER_STATUS_RANK: Record<TransferTask["status"], number> = {
+  queued: 1,
+  running: 2,
+  paused: 2,
+  completed: 3,
+  failed: 3,
+  cancelled: 3,
+};
+
+function upsertTransferTask(task: TransferTask): TransferTask {
+  const existing = state.transfers.get(task.id);
+  if (existing && TRANSFER_STATUS_RANK[existing.status] > TRANSFER_STATUS_RANK[task.status]) {
+    return existing;
+  }
+  state.transfers.set(task.id, task);
+  return task;
+}
+
 export function setTransferCompleteCallback(handler: (sessionId: string) => void): void {
   onAnyTransferDone = handler;
 }
@@ -217,21 +235,39 @@ export async function startFileUploads(
   const waiterIds: string[] = [];
   for (const [localPath, remotePath] of pairs) {
     try {
-      const task = await api.enqueueTransfer({
-        sessionId: session.id,
-        direction: "upload",
-        localPath,
-        remotePath,
-        conflictPolicy: policy,
-      });
-      state.transfers.set(task.id, task);
-      waiterIds.push(task.id);
+      const task = upsertTransferTask(
+        await api.enqueueTransfer({
+          sessionId: session.id,
+          direction: "upload",
+          localPath,
+          remotePath,
+          conflictPolicy: policy,
+        }),
+      );
+      if (!["completed", "failed", "cancelled"].includes(task.status)) {
+        waiterIds.push(task.id);
+      }
     } catch (error) {
       notify(friendlyError(error), true);
     }
   }
   updateTransferStatusPill();
   await Promise.all(waiterIds.map(waitForTaskCompletion));
+}
+
+export async function startMixedUploads(
+  session: Session,
+  localPaths: string[],
+  remoteDirectory: string,
+): Promise<void> {
+  if (!localPaths.length) return;
+  const { files, dirs } = await api.classifyLocalPaths(localPaths);
+  if (files.length > 0) {
+    await startFileUploads(session, files, remoteDirectory);
+  }
+  for (const dir of dirs) {
+    await startDirectoryTransfer(session, "upload", dir, remoteDirectory);
+  }
 }
 
 export async function startFileDownload(
@@ -285,7 +321,7 @@ export async function startDirectoryTransfer(
       conflictPolicy: "rename",
     });
     for (const task of tasks) {
-      state.transfers.set(task.id, task);
+      upsertTransferTask(task);
     }
     updateTransferStatusPill();
     notify(
@@ -361,7 +397,7 @@ export async function initTransfersUI(): Promise<void> {
 
   await onTransferEvent(task => {
     const prev = state.transfers.get(task.id);
-    state.transfers.set(task.id, task);
+    upsertTransferTask(task);
     updateTransferStatusPill();
 
     const dialog = document.querySelector<HTMLDialogElement>("#transfer-dialog");

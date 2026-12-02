@@ -312,7 +312,7 @@ export function mountShell(): void {
         <span id="global-status" data-i18n="common.ready">就绪</span>
         <div class="statusbar-right">
           <button id="transfer-status-pill" type="button" class="transfer-status-pill" data-i18n="transfers.pillIdle">传输队列</button>
-          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.2</button>
+          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.3</button>
           <span>RufeShell</span>
         </div>
       </footer>
@@ -355,6 +355,10 @@ export function mountShell(): void {
             <input name="private_key_path" data-i18n-placeholder="conn.keyPlaceholder" placeholder="选择 OpenSSH 私钥文件" readonly />
             <button type="button" id="choose-key" class="subtle" data-i18n="conn.chooseFile">选择文件</button>
           </div>
+          <label class="key-passphrase-field">
+            <span id="key-passphrase-label-text" data-i18n="conn.keyPassphrase">私钥口令（可选）</span>
+            <input name="private_key_passphrase" type="password" data-i18n-placeholder="conn.keyPassphrasePlaceholder" placeholder="若私钥未加密可留空" autocomplete="new-password" />
+          </label>
         </div>
         <div class="inline-checks">
           <label class="check-pill"><input name="favorite" type="checkbox" /><span data-i18n="conn.favorite">★ 设为收藏服务器</span></label>
@@ -384,9 +388,9 @@ export function mountShell(): void {
           <div><dt><span data-i18n="host.fingerprint">主机密钥指纹</span> <span>SHA-256</span></dt><dd id="host-fingerprint" class="fingerprint">获取中…</dd></div>
         </dl>
         <div id="password-entry" class="password-entry hidden">
-          <label for="connection-password" data-i18n="host.loginPwd">登录密码</label>
+          <label id="connection-password-label" for="connection-password" data-i18n="host.loginPwd">登录密码</label>
           <input id="connection-password" type="password" autocomplete="current-password" data-i18n-placeholder="host.loginPwdPlaceholder" placeholder="请输入该服务器的登录密码" />
-          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span data-i18n="host.rememberPwd">保存到 Windows 凭据库，下次自动登录</span></label>
+          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到 Windows 凭据库，下次自动登录</span></label>
         </div>
         <div id="connect-error" class="form-error"></div>
         <div class="dialog-actions">
@@ -809,12 +813,12 @@ export function mountShell(): void {
           <div class="updater-version-row">
             <div class="updater-ver-chip">
               <span data-i18n="updater.currentLabel">当前版本</span>
-              <strong id="updater-current-ver">v1.3.2</strong>
+              <strong id="updater-current-ver">v1.3.3</strong>
             </div>
             <span class="updater-ver-arrow">→</span>
             <div class="updater-ver-chip is-latest">
               <span data-i18n="updater.latestLabel">最新版本</span>
-              <strong id="updater-latest-ver">v1.3.2</strong>
+              <strong id="updater-latest-ver">v1.3.3</strong>
             </div>
           </div>
           <div id="updater-status-box" class="updater-status-box is-info"></div>

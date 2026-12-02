@@ -150,7 +150,7 @@ export function activateSession(id: string): void {
   $("#files-resizer").classList.toggle("hidden", isLocal || !$("#toggle-files").classList.contains("active"));
 
   $("#metrics-content").replaceWith(session.metricsElement);
-  $<HTMLInputElement>("#remote-path").value = session.path;
+  $<HTMLInputElement>("#remote-path").value = session.path || "/";
   $("#session-title").textContent = session.profile.name;
   $("#session-address").textContent = isLocal
     ? t(session.localElevated ? "session.localElevatedAddress" : "session.localAddress")
@@ -323,7 +323,7 @@ function buildSessionInstance(
     fileElement,
     metricsElement,
     status: kind === "local" ? "connected" : "connecting",
-    path: "/",
+    path: "",
     localPath: "",
     view: "terminal",
     mode: "terminal",

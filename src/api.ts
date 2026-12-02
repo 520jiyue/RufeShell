@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n/index.ts";
 import type {
+  AuthKind,
   ConflictPolicy,
   Connection,
   ConnectionDraft,
@@ -32,10 +33,24 @@ export function friendlyError(error: unknown): string {
   if (message.includes("No matching entry found") || message.includes("尚未保存登录密码")) {
     return "此连接尚未保存登录密码，请输入密码后继续";
   }
+  if (message.includes("此私钥已加密") || message.includes("The key is encrypted")) {
+    return "此私钥已加密，请输入私钥口令后继续";
+  }
+  if (message.includes("私钥口令不正确")) {
+    return "私钥口令不正确，请重新输入";
+  }
   if (message.includes("认证失败") || message.includes("Authentication")) {
     return "用户名或密码不正确，请重新输入";
   }
   return message;
+}
+
+export function isCredentialPromptError(auth: AuthKind, error: unknown): boolean {
+  const message = friendlyError(error);
+  if (auth === "private_key") {
+    return message.includes("私钥") && message.includes("口令");
+  }
+  return message.includes("密码");
 }
 
 export const api = {
@@ -83,6 +98,10 @@ export const api = {
   disconnect: (sessionId: string) => invoke<void>("disconnect", { sessionId }),
   listDirectory: (sessionId: string, path: string) =>
     invoke<RemoteEntry[]>("list_directory", { sessionId, path }),
+  resolveRemotePath: (sessionId: string, path: string) =>
+    invoke<string>("resolve_remote_path", { sessionId, path }),
+  classifyLocalPaths: (paths: string[]) =>
+    invoke<{ files: string[]; dirs: string[] }>("classify_local_paths", { paths }),
   downloadFile: (sessionId: string, remotePath: string, localPath: string) =>
     invoke<number>("download_file", { sessionId, remotePath, localPath }),
   uploadFile: (sessionId: string, localPath: string, remotePath: string) =>

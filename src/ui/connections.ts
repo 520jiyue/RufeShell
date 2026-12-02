@@ -1,4 +1,4 @@
-import { api, dialogs, friendlyError } from "../api.ts";
+import { api, dialogs, friendlyError, isCredentialPromptError } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
@@ -201,7 +201,7 @@ async function startConnection(profile: Connection): Promise<void> {
   } catch (error) {
     const message = friendlyError(error);
     needsConfirmation = true;
-    if (!message.includes("首次连接") && message.includes("密码")) {
+    if (!message.includes("首次连接") && isCredentialPromptError(profile.auth, error)) {
       fallbackError = message;
     }
   } finally {

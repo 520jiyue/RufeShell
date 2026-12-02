@@ -126,8 +126,10 @@ export async function refreshDualPane(): Promise<void> {
     $<HTMLInputElement>("#dual-local-path").value = resolvedLocal;
     currentLocalEntries = localEntries;
 
-    const remoteEntries = await api.listDirectory(session.id, session.path);
-    $<HTMLInputElement>("#dual-remote-path").value = session.path;
+    const targetRemote = session.path || (await api.resolveRemotePath(session.id, ".").catch(() => "/"));
+    session.path = targetRemote;
+    const remoteEntries = await api.listDirectory(session.id, targetRemote);
+    $<HTMLInputElement>("#dual-remote-path").value = targetRemote;
     currentRemoteEntries = remoteEntries;
 
     renderDualLists();

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::{Arc, Mutex as StdMutex}, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use finalpowershell_lib::{
@@ -9,7 +9,8 @@ use russh::{
     Channel, ChannelId, Pty,
 };
 use russh_sftp::protocol::{
-    Data, File, FileAttributes, Handle, Name, SftpHandle, Status, StatusCode, Version,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode,
+    Version,
 };
 use tokio::{net::TcpListener, sync::Mutex, time::timeout};
 
@@ -35,6 +36,21 @@ impl russh::server::Handler for TestHandler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         if user == "integration" && password == "temporary-test-password" {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
+        }
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        _public_key: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        if user == "integration" {
             Ok(Auth::Accept)
         } else {
             Ok(Auth::Reject {
@@ -148,6 +164,8 @@ impl russh::server::Handler for TestHandler {
 #[derive(Default)]
 struct TestSftp {
     listed: bool,
+    files: Arc<StdMutex<HashMap<String, Vec<u8>>>>,
+    open_handles: Arc<StdMutex<HashMap<Vec<u8>, String>>>,
 }
 
 impl russh_sftp::server::Handler for TestSftp {
@@ -158,10 +176,15 @@ impl russh_sftp::server::Handler for TestSftp {
     }
 
     async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, Self::Error> {
-        Ok(Version::new())
+        let mut version = Version::new();
+        version
+            .extensions
+            .insert("fsync@openssh.com".into(), "1".into());
+        Ok(version)
     }
 
-    async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        self.open_handles.lock().unwrap().remove(handle.as_bytes());
         Ok(Status {
             id,
             status_code: StatusCode::Ok,
@@ -191,34 +214,142 @@ impl russh_sftp::server::Handler for TestSftp {
         })
     }
 
-    async fn realpath(&mut self, id: u32, _: String) -> Result<Name, Self::Error> {
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let resolved = if path == "." {
+            "/home/integration"
+        } else {
+            path.as_str()
+        };
         Ok(Name {
             id,
-            files: vec![File::dummy("/")],
+            files: vec![File::dummy(resolved)],
         })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let files = self.files.lock().unwrap();
+        let data = files.get(&path).ok_or(StatusCode::NoSuchFile)?;
+        let mut attrs = FileAttributes::default();
+        attrs.size = Some(data.len() as u64);
+        attrs.set_regular(true);
+        Ok(Attrs { id, attrs })
     }
 
     async fn open(
         &mut self,
         id: u32,
-        _path: String,
-        _pflags: russh_sftp::protocol::OpenFlags,
+        path: String,
+        pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
+        let mut files = self.files.lock().unwrap();
+        if pflags.contains(OpenFlags::CREATE) {
+            if pflags.contains(OpenFlags::EXCLUDE) && files.contains_key(&path) {
+                return Err(StatusCode::Failure);
+            }
+            if pflags.contains(OpenFlags::TRUNCATE) || !files.contains_key(&path) {
+                files.insert(path.clone(), Vec::new());
+            }
+        } else if !files.contains_key(&path) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let handle_id = format!("h-{id}");
+        self.open_handles
+            .lock()
+            .unwrap()
+            .insert(handle_id.as_bytes().to_vec(), path);
         Ok(Handle {
             id,
-            handle: "metrics".into(),
+            handle: handle_id.into(),
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let path = self
+            .open_handles
+            .lock()
+            .unwrap()
+            .get(handle.as_bytes())
+            .cloned()
+            .ok_or(StatusCode::Failure)?;
+        let mut files = self.files.lock().unwrap();
+        let buf = files.entry(path).or_default();
+        let start = offset as usize;
+        let end = start + data.len();
+        if buf.len() < end {
+            buf.resize(end, 0);
+        }
+        buf[start..end].copy_from_slice(&data);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        if self.files.lock().unwrap().remove(&filename).is_none() {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let mut files = self.files.lock().unwrap();
+        let data = files.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
+        files.insert(newpath, data);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
         })
     }
 
     async fn read(
         &mut self,
-        _id: u32,
-        _handle: SftpHandle,
-        _offset: u64,
-        _len: u32,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        len: u32,
     ) -> Result<Data, Self::Error> {
-        Err(StatusCode::Eof)
+        let path = self
+            .open_handles
+            .lock()
+            .unwrap()
+            .get(handle.as_bytes())
+            .cloned()
+            .ok_or(StatusCode::Eof)?;
+        let files = self.files.lock().unwrap();
+        let Some(buf) = files.get(&path) else {
+            return Err(StatusCode::Eof);
+        };
+        let start = offset as usize;
+        if start >= buf.len() {
+            return Err(StatusCode::Eof);
+        }
+        let end = (start + len as usize).min(buf.len());
+        Ok(Data {
+            id,
+            data: buf[start..end].to_vec(),
+        })
     }
 }
 
@@ -314,7 +445,7 @@ async fn terminal_round_trip_and_sftp_listing_work_together() {
                 updated_at: 0,
             },
             Some("temporary-test-password".into()),
-            Some(host_key_openssh),
+            Some(host_key_openssh.clone()),
         )
         .await
         .unwrap();
@@ -339,6 +470,84 @@ async fn terminal_round_trip_and_sftp_listing_work_together() {
             .hostname,
         "local-test"
     );
+
+    let key_dir = tempfile::tempdir().unwrap();
+    let client_key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .unwrap()
+            .encrypt(&mut rand::rng(), "key-secret-42")
+            .unwrap();
+    let key_path = key_dir.path().join("id_ed25519");
+    let pem = client_key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .unwrap();
+    std::fs::write(&key_path, &*pem).unwrap();
+
+    let key_profile = ConnectionProfile {
+        id: "local-key".into(),
+        name: "Key local test".into(),
+        host: "127.0.0.1".into(),
+        port,
+        username: "integration".into(),
+        auth: finalpowershell_lib::AuthKind::PrivateKey,
+        private_key_path: Some(key_path.to_string_lossy().into_owned()),
+        updated_at: 0,
+    };
+    assert!(manager
+        .connect(key_profile.clone(), None, Some(host_key_openssh.clone()))
+        .await
+        .is_err());
+    let key_session_id = manager
+        .connect(
+            key_profile,
+            Some("key-secret-42".into()),
+            Some(host_key_openssh),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        manager
+            .system_metrics(&key_session_id)
+            .await
+            .unwrap()
+            .hostname,
+        "local-test"
+    );
+
+    assert_eq!(
+        manager
+            .resolve_remote_path(&key_session_id, ".")
+            .await
+            .unwrap(),
+        "/home/integration"
+    );
+    let upload_src = key_dir.path().join("hello.txt");
+    std::fs::write(&upload_src, b"hello rufeshell sftp").unwrap();
+    let uploaded = manager
+        .upload_file(
+            &key_session_id,
+            upload_src.to_str().unwrap(),
+            "/home/integration/hello.txt",
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded, 20);
+    let download_dst = key_dir.path().join("downloaded.txt");
+    let downloaded = manager
+        .download_file(
+            &key_session_id,
+            "/home/integration/hello.txt",
+            download_dst.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(downloaded, 20);
+    assert_eq!(
+        std::fs::read(&download_dst).unwrap(),
+        b"hello rufeshell sftp"
+    );
+
+    manager.disconnect(&key_session_id).await.unwrap();
     manager.disconnect(&second_session_id).await.unwrap();
     manager.disconnect(&session_id).await.unwrap();
     server_task.abort();

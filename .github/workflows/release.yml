@@ -113,11 +113,11 @@ jobs:
 
             - Windows: x64/ARM64 NSIS installers and an x64 portable archive.
             - Linux: Debian (`.deb`) package for x64 systems.
-            - macOS: Apple Silicon and Intel `.dmg` installers and `.app.tar.gz` archives.
+            - macOS: Apple Silicon and Intel `.dmg` installers and `.app.tar.gz` archives (ad-hoc signed without Apple notarization; on first launch allow via System Settings -> Privacy & Security -> Open Anyway, or run `xattr -cr /Applications/RufeShell.app`).
 
             Windows ConPTY and administrator tools require Windows; SSH, SFTP, monitoring, forwarding and other remote features remain available on other desktop platforms.
 
-            RufeShell 是基于 Rust 与 Tauri 的现代化 SSH 与本地终端工作台。Windows 安装包支持直接安装；macOS 请根据芯片选择对应版本。
+            RufeShell 是基于 Rust 与 Tauri 的现代化 SSH 与本地终端工作台。Windows 安装包支持直接安装；macOS 为本地 ad-hoc 签名（未经 Apple 公证），首次打开若提示无法验证开发者，请在「系统设置 -> 隐私与安全性」点击「仍要打开」或执行 `xattr -cr /Applications/RufeShell.app`。
           releaseDraft: false
           prerelease: false
           assetNamePattern: RufeShell_v[version]_${{ matrix.assetPlatform }}_[arch][setup][ext]
@@ -125,6 +125,22 @@ jobs:
           includeUpdaterJson: false
           args: --target ${{ matrix.target }} ${{ matrix.runner == 'windows-latest' && '--bundles nsis' || matrix.runner == 'ubuntu-22.04' && '--bundles deb' || '' }}
           retryAttempts: 2
+
+      - name: Verify macOS app code signature
+        if: matrix.signaturePlatform == 'darwin'
+        run: |
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/macos"
+          APP_PATH="$BUNDLE_DIR/RufeShell.app"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -dvv "$APP_PATH"
+          TARBALL=$(find "$BUNDLE_DIR" -maxdepth 1 -name '*.app.tar.gz' | head -n 1)
+          if [ -n "$TARBALL" ]; then
+            VERIFY_TMP=$(mktemp -d)
+            tar -xzf "$TARBALL" -C "$VERIFY_TMP"
+            EXTRACTED_APP=$(find "$VERIFY_TMP" -maxdepth 2 -name '*.app' | head -n 1)
+            codesign --verify --deep --strict --verbose=2 "$EXTRACTED_APP"
+            rm -rf "$VERIFY_TMP"
+          fi
 
       - name: Package Windows x64 portable archive
         if: matrix.signaturePlatform == 'windows' && matrix.signatureArch == 'x86_64'

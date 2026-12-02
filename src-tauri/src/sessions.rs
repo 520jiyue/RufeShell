@@ -213,32 +213,7 @@ impl SessionManager {
         }
         emit(&events, &id, SessionStatus::Authenticating, None);
 
-        let authenticated = match profile.auth {
-            AuthKind::Password => {
-                let password = password
-                    .as_ref()
-                    .ok_or_else(|| AppError::Credential("密码未保存或无法读取".into()))?;
-                handle
-                    .authenticate_password(&profile.username, password)
-                    .await?
-            }
-            AuthKind::PrivateKey => {
-                let path = profile
-                    .private_key_path
-                    .as_deref()
-                    .ok_or_else(|| AppError::Validation("私钥路径为空".into()))?;
-                let key = russh::keys::load_secret_key(path, None)
-                    .map_err(|error| AppError::Credential(format!("私钥读取失败：{error}")))?;
-                let hash = handle.best_supported_rsa_hash().await?.flatten();
-                let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                handle
-                    .authenticate_publickey(&profile.username, key)
-                    .await?
-            }
-        };
-        if !authenticated.success() {
-            return Err(AppError::AuthenticationFailed);
-        }
+        authenticate_client(&mut handle, &profile, password.as_deref()).await?;
 
         let mut terminal = handle.channel_open_session().await?;
         terminal
@@ -394,10 +369,25 @@ impl SessionManager {
                 OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
             )
             .await?;
-        let bytes = tokio::io::copy(&mut local_file, &mut remote_file).await?;
-        remote_file.flush().await?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut bytes = 0u64;
+        loop {
+            let n = tokio::io::AsyncReadExt::read(&mut local_file, &mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            tokio::io::AsyncWriteExt::write_all(&mut remote_file, &buf[..n]).await?;
+            bytes += n as u64;
+        }
         remote_file.close().await?;
         Ok(bytes)
+    }
+
+    pub async fn resolve_remote_path(&self, id: &str, path: &str) -> Result<String, AppError> {
+        validate_remote_path(path)?;
+        let sftp = self.sftp_for(id).await?;
+        let resolved = sftp.canonicalize(path).await?;
+        Ok(resolved)
     }
 
     pub async fn read_text_file(&self, id: &str, remote: &str) -> Result<String, AppError> {
@@ -564,36 +554,7 @@ impl SessionManager {
         .await
         .map_err(|_| AppError::Ssh("资源监控连接超时".into()))?
         .map_err(|error| AppError::Ssh(format!("资源监控连接失败：{error}")))?;
-        let authenticated = match &session.profile.auth {
-            AuthKind::Password => {
-                let password = session
-                    .password
-                    .as_ref()
-                    .ok_or_else(|| AppError::Credential("监控无法读取密码".into()))?;
-                handle
-                    .authenticate_password(&session.profile.username, password)
-                    .await?
-            }
-            AuthKind::PrivateKey => {
-                let path = session
-                    .profile
-                    .private_key_path
-                    .as_deref()
-                    .ok_or_else(|| AppError::Validation("私钥路径为空".into()))?;
-                let key = russh::keys::load_secret_key(path, None)
-                    .map_err(|error| AppError::Credential(format!("私钥读取失败：{error}")))?;
-                let hash = handle.best_supported_rsa_hash().await?.flatten();
-                handle
-                    .authenticate_publickey(
-                        &session.profile.username,
-                        PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-                    )
-                    .await?
-            }
-        };
-        if !authenticated.success() {
-            return Err(AppError::AuthenticationFailed);
-        }
+        authenticate_client(&mut handle, &session.profile, session.password.as_deref()).await?;
         Ok(handle)
     }
 
@@ -618,6 +579,12 @@ impl SessionManager {
     pub async fn sftp_for(&self, id: &str) -> Result<Arc<SftpSession>, AppError> {
         let session = self.get(id)?;
         self.sftp(&session).await
+    }
+
+    pub async fn invalidate_sftp(&self, id: &str) {
+        if let Ok(session) = self.get(id) {
+            *session.sftp.lock().await = None;
+        }
     }
 
     pub fn handle_for(&self, id: &str) -> Result<Arc<Mutex<ClientHandle>>, AppError> {
@@ -685,13 +652,12 @@ impl SessionManager {
         if sftp.try_exists(path).await? {
             return Err(AppError::Validation("目标文件已存在".into()));
         }
-        let mut file = sftp
+        let file = sftp
             .open_with_flags(
                 path,
                 OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
             )
             .await?;
-        file.flush().await?;
         file.close().await?;
         Ok(())
     }
@@ -802,7 +768,6 @@ impl SessionManager {
                     )
                     .await?;
                 dst.write_all(&existing).await?;
-                dst.flush().await?;
                 dst.close().await?;
             }
         }
@@ -1149,6 +1114,65 @@ fn host_key_info(key: &PublicKey, actual: &str) -> HostKeyInfo {
     }
 }
 
+pub(crate) fn load_private_key(
+    path: &str,
+    passphrase: Option<&str>,
+) -> Result<russh::keys::PrivateKey, AppError> {
+    let normalized = passphrase.filter(|value| !value.is_empty());
+    russh::keys::load_secret_key(path, normalized).map_err(|error| match error {
+        russh::keys::Error::KeyIsEncrypted
+        | russh::keys::Error::SshKey(ssh_key::Error::Encrypted) => AppError::PassphraseRequired,
+        russh::keys::Error::IO(io_err) => {
+            AppError::Credential(format!("私钥读取失败：{io_err}"))
+        }
+        other if normalized.is_some() => match other {
+            russh::keys::Error::SshKey(
+                ssh_key::Error::Crypto
+                | ssh_key::Error::FormatEncoding
+                | ssh_key::Error::Encoding(_),
+            )
+            | russh::keys::Error::Unpad(_)
+            | russh::keys::Error::Pad(_)
+            | russh::keys::Error::Pkcs8(_)
+            | russh::keys::Error::KeyIsCorrupt => AppError::PassphraseInvalid,
+            _ => AppError::Credential(format!("私钥读取失败：{other}")),
+        },
+        other => AppError::Credential(format!("私钥读取失败：{other}")),
+    })
+}
+
+async fn authenticate_client(
+    handle: &mut ClientHandle,
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+) -> Result<(), AppError> {
+    let authenticated = match profile.auth {
+        AuthKind::Password => {
+            let password =
+                secret.ok_or_else(|| AppError::Credential("密码未保存或无法读取".into()))?;
+            handle
+                .authenticate_password(&profile.username, password)
+                .await?
+        }
+        AuthKind::PrivateKey => {
+            let path = profile
+                .private_key_path
+                .as_deref()
+                .ok_or_else(|| AppError::Validation("私钥路径为空".into()))?;
+            let key = load_private_key(path, secret)?;
+            let hash = handle.best_supported_rsa_hash().await?.flatten();
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            handle
+                .authenticate_publickey(&profile.username, key)
+                .await?
+        }
+    };
+    if !authenticated.success() {
+        return Err(AppError::AuthenticationFailed);
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_remote_path(path: &str) -> Result<(), AppError> {
     if path.is_empty() || path.contains('\0') || path.split('/').any(|part| part == "..") {
         return Err(AppError::Validation("远端路径无效".into()));
@@ -1216,5 +1240,39 @@ mod tests {
         std::fs::write(&path, "preserve").unwrap();
         assert!(safe_local_file(path.to_str().unwrap()).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "preserve");
+    }
+
+    #[test]
+    fn loads_encrypted_and_unencrypted_private_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let raw_key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+
+        let plain_path = directory.path().join("id_ed25519_plain");
+        let plain_pem = raw_key.to_openssh(ssh_key::LineEnding::LF).unwrap();
+        std::fs::write(&plain_path, &*plain_pem).unwrap();
+        assert!(load_private_key(plain_path.to_str().unwrap(), None).is_ok());
+
+        let encrypted_key = raw_key.encrypt(&mut rand::rng(), "vault-pass-123").unwrap();
+        let encrypted_path = directory.path().join("id_ed25519_enc");
+        let encrypted_pem = encrypted_key.to_openssh(ssh_key::LineEnding::LF).unwrap();
+        std::fs::write(&encrypted_path, &*encrypted_pem).unwrap();
+
+        assert!(matches!(
+            load_private_key(encrypted_path.to_str().unwrap(), None),
+            Err(AppError::PassphraseRequired)
+        ));
+        assert!(matches!(
+            load_private_key(encrypted_path.to_str().unwrap(), Some("")),
+            Err(AppError::PassphraseRequired)
+        ));
+        assert!(matches!(
+            load_private_key(encrypted_path.to_str().unwrap(), Some("wrong-pass")),
+            Err(AppError::PassphraseInvalid)
+        ));
+        let loaded = load_private_key(encrypted_path.to_str().unwrap(), Some("vault-pass-123"));
+        assert!(loaded.is_ok());
+        assert_eq!(loaded.unwrap().public_key(), raw_key.public_key());
     }
 }

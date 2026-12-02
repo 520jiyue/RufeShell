@@ -11,6 +11,10 @@ pub enum AppError {
     Credential(String),
     #[error("此连接尚未保存登录密码，请输入密码后继续")]
     PasswordRequired,
+    #[error("此私钥已加密，请输入私钥口令后继续")]
+    PassphraseRequired,
+    #[error("私钥口令不正确，请重新输入")]
+    PassphraseInvalid,
     #[error("用户名或密码不正确，请重新输入")]
     AuthenticationFailed,
     #[error("SSH 错误：{0}")]

@@ -217,11 +217,18 @@ fn save_connection(
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
     let profile = ConnectionProfile::from_draft(draft)?;
-    if profile.auth == domain::AuthKind::Password {
-        let password = password
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| AppError::Validation("使用密码认证时必须填写密码".into()))?;
-        credentials::save(&profile.id, &password)?;
+    let secret = password.filter(|value| !value.is_empty());
+    match profile.auth {
+        domain::AuthKind::Password => {
+            let secret = secret
+                .ok_or_else(|| AppError::Validation("使用密码认证时必须填写密码".into()))?;
+            credentials::save(&profile.id, &secret)?;
+        }
+        domain::AuthKind::PrivateKey => {
+            if let Some(passphrase) = secret {
+                credentials::save(&profile.id, &passphrase)?;
+            }
+        }
     }
     state.store.upsert(profile.clone())?;
     Ok(profile)
@@ -235,11 +242,19 @@ fn update_connection(
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
     let existing = state.store.get(&id)?;
+    let prev_auth = existing.auth.clone();
+    let prev_key_path = existing.private_key_path.clone();
     let profile = ConnectionProfile::with_id(existing.id, draft)?;
-    if profile.auth == domain::AuthKind::Password {
-        if let Some(password) = password.filter(|value| !value.is_empty()) {
-            credentials::save(&profile.id, &password)?;
-        }
+    let secret = password.filter(|value| !value.is_empty());
+    if prev_auth != profile.auth
+        || (profile.auth == domain::AuthKind::PrivateKey
+            && prev_key_path != profile.private_key_path
+            && secret.is_none())
+    {
+        let _ = credentials::delete(&profile.id);
+    }
+    if let Some(secret) = secret {
+        credentials::save(&profile.id, &secret)?;
     }
     state.store.upsert(profile.clone())?;
     Ok(profile)
@@ -255,9 +270,7 @@ fn duplicate_connection(
     copy.id = uuid::Uuid::new_v4().to_string();
     copy.name = format!("{} (副本)", source.name);
     copy.updated_at = chrono::Utc::now().timestamp();
-    if copy.auth == domain::AuthKind::Password {
-        credentials::copy(&source.id, &copy.id)?;
-    }
+    credentials::copy(&source.id, &copy.id)?;
     state.store.upsert(copy.clone())?;
     let mut wb = state.workbench.load()?;
     if let Some(meta) = wb.connection_meta.get(&source.id).cloned() {
@@ -363,6 +376,17 @@ fn save_text_log(path: String, content: String) -> Result<usize, AppError> {
     Ok(bytes.len())
 }
 
+fn resolve_saved_secret(profile_id: &str, auth: &domain::AuthKind) -> Result<Option<String>, AppError> {
+    match auth {
+        domain::AuthKind::Password => Ok(Some(credentials::get(profile_id)?)),
+        domain::AuthKind::PrivateKey => match credentials::get(profile_id) {
+            Ok(passphrase) if !passphrase.is_empty() => Ok(Some(passphrase)),
+            Ok(_) | Err(AppError::PasswordRequired) => Ok(None),
+            Err(error) => Err(error),
+        },
+    }
+}
+
 #[tauri::command]
 async fn connect(
     profile_id: String,
@@ -385,22 +409,18 @@ async fn connect(
             .host_keys
             .save(&profile.host, profile.port, &host_key)?;
     }
-    let supplied_password = password.filter(|value| !value.is_empty());
-    if let (true, Some(password)) = (save_password, supplied_password.as_deref()) {
-        credentials::save(&profile_id, password)?;
-    }
-    let password = if profile.auth == domain::AuthKind::Password {
-        match supplied_password.clone() {
-            Some(password) => Some(password),
-            None => Some(credentials::get(&profile_id)?),
-        }
-    } else {
-        None
+    let supplied_secret = password.filter(|value| !value.is_empty());
+    let secret = match supplied_secret.clone() {
+        Some(value) => Some(value),
+        None => resolve_saved_secret(&profile_id, &profile.auth)?,
     };
     let session_id = state
         .sessions
-        .connect_with_timeout(profile, password, Some(host_key), effective_timeout)
+        .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
         .await?;
+    if let (true, Some(secret)) = (save_password, supplied_secret.as_deref()) {
+        credentials::save(&profile_id, secret)?;
+    }
     let events = state.sessions.subscribe_events(&session_id)?;
     tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
     app.emit(
@@ -435,14 +455,10 @@ async fn connect_saved(
         .host_keys
         .get(&profile.host, profile.port)
         .ok_or_else(|| AppError::Validation("首次连接需要确认服务器身份".into()))?;
-    let password = if profile.auth == domain::AuthKind::Password {
-        Some(credentials::get(&profile_id)?)
-    } else {
-        None
-    };
+    let secret = resolve_saved_secret(&profile_id, &profile.auth)?;
     let session_id = state
         .sessions
-        .connect_with_timeout(profile, password, Some(host_key), effective_timeout)
+        .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
         .await?;
     let events = state.sessions.subscribe_events(&session_id)?;
     tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
@@ -680,6 +696,36 @@ async fn upload_file(
         .sessions
         .upload_file(&session_id, &local_path, &remote_path)
         .await
+}
+
+#[tauri::command]
+async fn resolve_remote_path(
+    session_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    state.sessions.resolve_remote_path(&session_id, &path).await
+}
+
+#[derive(serde::Serialize)]
+struct ClassifiedLocalPaths {
+    files: Vec<String>,
+    dirs: Vec<String>,
+}
+
+#[tauri::command]
+fn classify_local_paths(paths: Vec<String>) -> ClassifiedLocalPaths {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for path in paths {
+        let candidate = std::path::Path::new(&path);
+        if candidate.is_dir() {
+            dirs.push(path);
+        } else if candidate.is_file() {
+            files.push(path);
+        }
+    }
+    ClassifiedLocalPaths { files, dirs }
 }
 
 #[tauri::command]
@@ -1119,6 +1165,8 @@ pub fn run() {
             terminal_resize,
             disconnect,
             list_directory,
+            resolve_remote_path,
+            classify_local_paths,
             download_file,
             upload_file,
             read_text_file,

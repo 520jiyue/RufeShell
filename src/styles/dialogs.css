@@ -63,6 +63,11 @@ form > label,
   margin-bottom: 7px;
 }
 
+#private-key-field > label.key-passphrase-field {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
 dialog input,
 dialog textarea,
 dialog select {

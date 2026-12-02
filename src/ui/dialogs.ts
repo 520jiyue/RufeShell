@@ -1,4 +1,4 @@
-import { api, dialogs, friendlyError } from "../api.ts";
+import { api, dialogs, friendlyError, isCredentialPromptError } from "../api.ts";
 import { t } from "../i18n/index.ts";
 import { getConnectionMeta, setConnectionMeta, state } from "../state.ts";
 import type { AuthKind, Connection, Session } from "../types.ts";
@@ -35,6 +35,12 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
   $<HTMLInputElement>('[name="password"]').placeholder = t(
     isEditing ? "conn.passwordEditPlaceholder" : "conn.passwordPlaceholder",
   );
+  $("#key-passphrase-label-text").textContent = t(
+    isEditing ? "conn.keyPassphraseEdit" : "conn.keyPassphrase",
+  );
+  $<HTMLInputElement>('[name="private_key_passphrase"]').placeholder = t(
+    isEditing ? "conn.keyPassphraseEditPlaceholder" : "conn.keyPassphrasePlaceholder",
+  );
 
   if (profileToEdit) {
     const meta = getConnectionMeta(profileToEdit.id);
@@ -64,16 +70,31 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
   $<HTMLInputElement>('[name="name"]').focus();
 }
 
-function requestPassword(error: unknown): boolean {
-  const discovered = state.discoveredHost;
-  if (!discovered || discovered.profile.auth !== "password") return false;
-  const message = friendlyError(error);
-  if (!message.includes("密码")) return false;
+function configureCredentialPrompt(auth: AuthKind): void {
+  const isPrivateKey = auth === "private_key";
+  $("#connection-password-label").textContent = t(
+    isPrivateKey ? "host.keyPassphrase" : "host.loginPwd",
+  );
+  $<HTMLInputElement>("#connection-password").placeholder = t(
+    isPrivateKey ? "host.keyPassphrasePlaceholder" : "host.loginPwdPlaceholder",
+  );
+  $("#remember-password-label").textContent = t(
+    isPrivateKey ? "host.rememberPassphrase" : "host.rememberPwd",
+  );
+}
 
+function revealCredentialPrompt(auth: AuthKind, message: string): void {
+  configureCredentialPrompt(auth);
   $("#password-entry").classList.remove("hidden");
   $("#connect-dialog").classList.add("password-needed");
   $("#connect-error").textContent = message;
   $<HTMLInputElement>("#connection-password").focus();
+}
+
+function requestPassword(error: unknown): boolean {
+  const discovered = state.discoveredHost;
+  if (!discovered || !isCredentialPromptError(discovered.profile.auth, error)) return false;
+  revealCredentialPrompt(discovered.profile.auth, friendlyError(error));
   return true;
 }
 
@@ -128,6 +149,7 @@ export async function startConnectionWithConfirmation(
   $("#host-algorithm").textContent = t("host.fetchingValue");
   $("#host-fingerprint").textContent = t("host.fetchingValue");
   $("#host-notice").textContent = t("host.fetchingNotice");
+  configureCredentialPrompt(profile.auth);
   $("#password-entry").classList.add("hidden");
   $<HTMLInputElement>("#connection-password").value = "";
   dialog.classList.remove("password-needed");
@@ -160,6 +182,8 @@ export async function startConnectionWithConfirmation(
     if (known && initialError === null) {
       state.connecting = false;
       await acceptHost(false);
+    } else if (initialError && isCredentialPromptError(profile.auth, initialError)) {
+      revealCredentialPrompt(profile.auth, initialError);
     }
   } catch (error) {
     $("#host-dialog-title").textContent = t("host.failedTitle");
@@ -250,15 +274,19 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
     const submitBtn = $<HTMLButtonElement>("#connection-submit-btn");
     submitBtn.disabled = true;
 
+    const auth = (data.get("auth") as AuthKind) ?? "password";
     const draft = {
       name: String(data.get("name") ?? ""),
       host: String(data.get("host") ?? ""),
       port: Number(data.get("port")),
       username: String(data.get("username") ?? ""),
-      auth: (data.get("auth") as AuthKind) ?? "password",
+      auth,
       private_key_path: (data.get("private_key_path") as string) || null,
     };
-    const password = (data.get("password") as string) || null;
+    const password =
+      auth === "private_key"
+        ? (data.get("private_key_passphrase") as string) || null
+        : (data.get("password") as string) || null;
     const timeoutRaw = Number(data.get("timeout"));
     const tags = String(data.get("tags") ?? "")
       .split(/[,，]/)

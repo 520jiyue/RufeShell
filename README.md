@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/xterm.js-6.0-111827?style=flat-square" alt="xterm.js" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Version-1.3.2-10B981?style=flat-square" alt="Version 1.3.2" />
+  <img src="https://img.shields.io/badge/Version-1.3.3-10B981?style=flat-square" alt="Version 1.3.3" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -89,6 +89,7 @@ npm run tauri dev
 
 - **Windows（`x64` / `arm64`）**：推荐下载 **NSIS `.exe` 安装包**（约 4.6 MB，支持应用内一键自动更新），亦提供 `x64` 免安装便携版 `.zip`；具备完整的本地 ConPTY 与 UAC 提权体验。
 - **macOS（`Apple Silicon` / `Intel`）与 Linux（`x64 .deb`）**：支持远程 SSH、SFTP、主机遥测、端口转发与主机运维等功能 *（Windows ConPTY 本地终端与 UAC 提权能力仅适用于 Windows）*。
+  > **macOS 首次打开提示**：macOS 安装包使用 ad-hoc 签名且未经 Apple 公证。首次打开若提示无法验证开发者或已损坏，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -cr /Applications/RufeShell.app`。
 
 ---
 
@@ -99,7 +100,7 @@ npm run tauri dev
 <details>
 <summary><strong>1. SSH 终端与内置本地 ConPTY 会话</strong> — 多标签原生 SSH、指纹校验、断线重连及 PowerShell / CMD / WSL 同栏 UAC 提权</summary>
 
-- **原生 SSH 交互**：基于 `russh` 实现多标签 SSH 会话，支持密码与 OpenSSH 私钥认证、终端尺寸同步及连接保活。
+- **原生 SSH 交互**：基于 `russh` 实现多标签 SSH 会话，支持密码、OpenSSH 私钥及加密私钥口令（Passphrase，支持可选保存至凭据库或连接时输入）、终端尺寸同步与连接保活。
 - **主机指纹校验**：首次连接展示服务器公钥 SHA-256 指纹（可选“仅本次接受”或“保存信任”），密钥变化时自动告警拦截。
 - **断线自动重连**：网络波动断开时保留终端历史输出，支持按超时和次数配置自动重连，并提供一键手动重连。
 - **本地终端统一管理**：基于 Windows 原生 ConPTY 在标签页内运行 **PowerShell**（自动识别 `pwsh.exe` / `powershell.exe`）、**CMD** 与 **WSL**，与 SSH 会话同栏管理。
@@ -127,7 +128,7 @@ npm run tauri dev
 - **完整右键操作**：新建文件 / 目录、重命名、删除二次确认、复制路径、权限查看与 `chmod` 修改。
 - **安全在线文本编辑**：支持 1 MB 以内 UTF-8 文本快速编辑，自动拦截二进制文件，保存前可自动创建 `.bak` 远端备份。
 - **传输任务队列**：实时显示传输速度、进度、预计剩余时间与错误信息；支持暂停、恢复、取消、失败重试、大文件断点续传、同名冲突策略及 SHA-256 校验。
-- **目录传输与拖拽上传**：支持整个目录递归上传 / 下载，支持从 Windows 资源管理器直接拖入文件或目录上传。
+- **目录传输与拖拽上传**：连接后默认定位到远端用户主目录，支持整个目录递归上传 / 下载，支持从本地直接拖入单个或多个文件与文件夹混合上传。
 - **本地与远程双栏对照**：支持双栏浏览、快捷路径跳转、差异比对与按需批量同步。
 
 </details>

@@ -16,6 +16,7 @@ import {
   startDirectoryTransfer,
   startFileDownload,
   startFileUploads,
+  startMixedUploads,
 } from "./transfers.ts";
 
 let draggedFilePaths: string[] = [];
@@ -53,13 +54,14 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
   }
 
   try {
-    const entries = await api.listDirectory(session.id, path);
+    const targetPath = path || (await api.resolveRemotePath(session.id, ".").catch(() => "/"));
+    const entries = await api.listDirectory(session.id, targetPath);
     if (request !== session.directoryRequest) return;
 
-    session.path = path;
+    session.path = targetPath;
     session.filesLoaded = true;
     if (state.activeId === id) {
-      $<HTMLInputElement>("#remote-path").value = path;
+      $<HTMLInputElement>("#remote-path").value = targetPath;
     }
 
     list.innerHTML =
@@ -98,18 +100,26 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
 
 async function uploadToSession(session: Session): Promise<void> {
   if (state.busy) return;
-  const picked = await dialogs.pickUploadFile();
-  if (!picked) return;
-  const localPaths = Array.isArray(picked) ? picked : [picked];
-  await startFileUploads(session, localPaths, session.path);
-  await loadDirectory(session.id, session.path);
+  try {
+    const picked = await dialogs.pickUploadFile();
+    if (!picked) return;
+    const localPaths = Array.isArray(picked) ? picked : [picked];
+    await startFileUploads(session, localPaths, session.path || "/");
+    await loadDirectory(session.id, session.path);
+  } catch (error) {
+    notify(friendlyError(error), true);
+  }
 }
 
 async function uploadDirectoryToSession(session: Session): Promise<void> {
-  const localDir = await dialogs.pickUploadDirectory();
-  if (typeof localDir !== "string") return;
-  await startDirectoryTransfer(session, "upload", localDir, session.path);
-  await loadDirectory(session.id, session.path);
+  try {
+    const localDir = await dialogs.pickUploadDirectory();
+    if (typeof localDir !== "string") return;
+    await startDirectoryTransfer(session, "upload", localDir, session.path || "/");
+    await loadDirectory(session.id, session.path);
+  } catch (error) {
+    notify(friendlyError(error), true);
+  }
 }
 
 async function downloadFromSession(session: Session, path: string, name: string): Promise<void> {
@@ -419,7 +429,13 @@ export async function initFilesPanel(): Promise<void> {
       draggedFilePaths = payload.paths;
     }
 
-    const point = payload.position.toLogical(window.devicePixelRatio);
+    const point =
+      typeof payload.position.toLogical === "function"
+        ? payload.position.toLogical(window.devicePixelRatio)
+        : {
+            x: payload.position.x / window.devicePixelRatio,
+            y: payload.position.y / window.devicePixelRatio,
+          };
     const bounds = panel.getBoundingClientRect();
     const session = getActiveSession();
     const inside =
@@ -435,14 +451,14 @@ export async function initFilesPanel(): Promise<void> {
 
     const target = document.elementFromPoint(point.x, point.y);
     const row = target?.closest<HTMLElement>(".file-row");
-    const remoteDirectory = row?.dataset.dir === "true" ? row.dataset.path! : session.path;
+    const remoteDirectory = row?.dataset.dir === "true" ? row.dataset.path! : session.path || "/";
 
     if (payload.type === "drop") {
       clearFileDrop();
       if (!state.busy) {
-        void startFileUploads(session, payload.paths, remoteDirectory).then(() =>
-          loadDirectory(session.id, session.path),
-        );
+        void startMixedUploads(session, payload.paths, remoteDirectory)
+          .then(() => loadDirectory(session.id, session.path))
+          .catch(error => notify(friendlyError(error), true));
       }
       return;
     }
