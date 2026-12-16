@@ -307,7 +307,7 @@ impl Default for TerminalSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalShellKind {
     PowerShell,
@@ -469,6 +469,31 @@ pub struct DockerContainer {
     pub cpu_percent: String,
     pub memory_usage: String,
     pub ports: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DockerImage {
+    pub id: String,
+    pub repository: String,
+    pub tag: String,
+    pub size: String,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DockerComposeProject {
+    pub name: String,
+    pub status: String,
+    pub config_files: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ListeningPort {
+    pub protocol: String,
+    pub local_address: String,
+    pub port: u16,
+    pub pid: Option<u32>,
+    pub process_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

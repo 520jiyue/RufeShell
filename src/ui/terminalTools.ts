@@ -64,9 +64,11 @@ export function trackTerminalInput(session: Session, data: string): void {
 }
 
 export function trackTerminalOutputForHistory(session: Session, chunkText: string): void {
+  if (!session.lastHistoryEntryId) return;
   session.recentOutputTail = (session.recentOutputTail + chunkText).slice(-800);
-  if (session.lastHistoryEntryId && SHELL_ERROR_PATTERN.test(chunkText)) {
+  if (SHELL_ERROR_PATTERN.test(chunkText)) {
     updateHistoryOutcome(session.lastHistoryEntryId, "error");
+    session.lastHistoryEntryId = undefined;
   }
 }
 

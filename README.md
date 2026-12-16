@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/xterm.js-6.0-111827?style=flat-square" alt="xterm.js" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Version-1.3.3-10B981?style=flat-square" alt="Version 1.3.3" />
+  <img src="https://img.shields.io/badge/Version-1.3.4-10B981?style=flat-square" alt="Version 1.3.4" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -103,7 +103,8 @@ npm run tauri dev
 - **原生 SSH 交互**：基于 `russh` 实现多标签 SSH 会话，支持密码、OpenSSH 私钥及加密私钥口令（Passphrase，支持可选保存至凭据库或连接时输入）、终端尺寸同步与连接保活。
 - **主机指纹校验**：首次连接展示服务器公钥 SHA-256 指纹（可选“仅本次接受”或“保存信任”），密钥变化时自动告警拦截。
 - **断线自动重连**：网络波动断开时保留终端历史输出，支持按超时和次数配置自动重连，并提供一键手动重连。
-- **本地终端统一管理**：基于 Windows 原生 ConPTY 在标签页内运行 **PowerShell**（自动识别 `pwsh.exe` / `powershell.exe`）、**CMD** 与 **WSL**，与 SSH 会话同栏管理。
+- **本地终端统一管理**：基于 Windows 原生 ConPTY 在标签页内运行 **PowerShell**（自动识别 `pwsh.exe` / `powershell.exe`）、**CMD** 与 **WSL**（默认直接打开 Linux 主目录 `~`，支持多 WSL 发行版切换），与 SSH 会话同栏管理。
+- **GPU 渲染与高对比度体验**：内置 `@xterm/addon-webgl` GPU 终端渲染、前后端输出微批处理合帧、自动最小对比度（`minimumContrastRatio`）与终端尺寸精确同步，大幅降低高吞吐日志与滚屏占用。
 - **灵活的权限与 UAC 控制**：
   - **内置标签页管理员模式**：通过隐藏的 Windows 命名管道 UAC 桥接（`--pty-bridge`）直接在内置标签页中启动管理员权限的 PowerShell / CMD / WSL，无需弹出外部原生黑框；支持「每次询问 / 标准权限 / 管理员」，侧边栏快捷切换、启动弹窗与设置项保持同步。
   - **整应用管理员重启**：支持从标题栏一键以管理员身份重启整个 RufeShell 工作台，重启后所有内置本地终端默认继承管理员权限。
@@ -134,18 +135,21 @@ npm run tauri dev
 </details>
 
 <details>
-<summary><strong>4. 主机遥测与轻量运维面板</strong> — 实时监控图表、阈值告警、进程 / Systemd / Docker 与端口转发</summary>
+<summary><strong>4. 主机遥测与轻量运维面板</strong> — 实时监控图表、端口占用排查、进程 / Systemd / Docker（含 WSL）与端口转发</summary>
 
-- **可定制主机遥测**：独立监控通道实时读取 CPU 趋势、内存、交换分区、网络速率、磁盘、进程与挂载点；支持采样周期、模块显隐、分组折叠与负载警告阈值自定义。
+- **可定制主机遥测（SSH 与 WSL 通用）**：独立监控通道实时读取 CPU 趋势、内存、交换分区、网络速率、磁盘、进程与挂载点；支持采样周期、模块显隐、分组折叠与负载警告阈值自定义，后台标签或隐藏窗口时自动暂停轮询降耗。
 - **资源历史图表与告警**：提供更长时间跨度的趋势图表与峰值记录，支持配置资源阈值告警规则及冷却时间。
-- **进程与服务管理**：支持进程搜索、排序、详情查看与确认结束进程；支持 `systemd` 服务列表检索、状态与日志查看及启停操作。
-- **Docker 容器面板**：查看容器状态、CPU / 内存占用与端口映射，支持日志查看及启动、停止、重启操作。
+- **端口占用与进程管理（Windows / WSL / SSH 通用）**：在 PowerShell / CMD / WSL 与 SSH 会话中快速查看监听端口（TCP/UDP、地址、PID 与进程名），支持按端口或进程筛选并一键结束占用进程；Linux / WSL 下同步支持进程排序与 `systemd` 服务管理。
+- **Docker 全家桶（SSH 与 WSL 通用）**：支持在右上角切换 **WSL 发行版**，覆盖 **容器 / 镜像 / Compose 项目** 三视图：
+  - 容器：查看状态、CPU / 内存占用与端口映射，支持启动、停止、重启、删除/强制删除，并可 **一键打开容器交互终端**（`docker exec -it` 独立标签页）；
+  - 镜像与 Compose：支持镜像检索清理（`docker rmi`）以及 Compose 项目日志查看与 `start / restart / stop / down` 控制。
+- **增强日志弹窗**：容器日志、Compose 日志与 Systemd 日志均支持手动刷新、**2 秒自动刷新**、**关键词筛选高亮**（仅看匹配行）与导出 `.log`。
 - **SSH 端口转发**：可视化配置与启停本地转发（`-L`）、远程转发（`-R`）和动态 SOCKS5（`-D`）端口转发规则。
 
 </details>
 
 <details>
-<summary><strong>5. 主题与双语切换</strong> — 7 套深浅色联动主题与简中 / 英文实时切换</summary>
+<summary><strong>5. 主题与双语切换</strong> — 7 套深浅色联动 16 色主题与简中 / 英文实时切换</summary>
 
 - **7 套深浅色联动主题**（应用界面与终端实时同步）：
   - 深色：`Obsidian Emerald`（默认）、`Tokyo Night`、`Dracula`、`GitHub Dark`

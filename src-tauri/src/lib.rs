@@ -12,10 +12,11 @@ mod transfers;
 use std::sync::Arc;
 
 use domain::{
-    AppError, ConflictPolicy, ConnectionBundle, ConnectionDraft, DockerContainer,
-    ExportedConnection, FileDiffEntry, ForwardRuleDraft, ForwardRuleInfo, HostKeyInfo, LocalEntry,
-    LocalShellKind, ProcessDetail, RemoteEntry, SystemMetrics, SystemdUnit, TransferConflict,
-    TransferDirection, TransferTask, WorkbenchState,
+    AppError, ConflictPolicy, ConnectionBundle, ConnectionDraft, DockerComposeProject,
+    DockerContainer, DockerImage, ExportedConnection, FileDiffEntry, ForwardRuleDraft,
+    ForwardRuleInfo, HostKeyInfo, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
+    RemoteEntry, SystemMetrics, SystemdUnit, TransferConflict, TransferDirection, TransferTask,
+    WorkbenchState,
 };
 pub use domain::{AuthKind, ConnectionProfile};
 use forwarding::ForwardManager;
@@ -993,11 +994,23 @@ async fn remove_forward(id: String, state: State<'_, AppState>) -> Result<(), Ap
 }
 
 #[tauri::command]
+async fn list_wsl_distros() -> Result<Vec<String>, AppError> {
+    local_pty::list_wsl_distros().await
+}
+
+#[tauri::command]
 async fn list_processes_detailed(
     session_id: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<ProcessDetail>, AppError> {
-    ops::list_processes_detailed(&state.sessions, &session_id).await
+    ops::list_processes_detailed(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1005,17 +1018,33 @@ async fn kill_process(
     session_id: String,
     pid: u32,
     force: bool,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    ops::kill_process(&state.sessions, &session_id, pid, force).await
+    ops::kill_process(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        pid,
+        force,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
 async fn list_systemd_services(
     session_id: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<SystemdUnit>, AppError> {
-    ops::list_systemd_services(&state.sessions, &session_id).await
+    ops::list_systemd_services(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1023,9 +1052,18 @@ async fn control_systemd_service(
     session_id: String,
     unit: String,
     action: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    ops::control_systemd_service(&state.sessions, &session_id, &unit, &action).await
+    ops::control_systemd_service(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &unit,
+        &action,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1033,17 +1071,33 @@ async fn read_systemd_logs(
     session_id: String,
     unit: String,
     lines: u16,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    ops::read_systemd_logs(&state.sessions, &session_id, &unit, lines).await
+    ops::read_systemd_logs(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &unit,
+        lines,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
 async fn list_docker_containers(
     session_id: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DockerContainer>, AppError> {
-    ops::list_docker_containers(&state.sessions, &session_id).await
+    ops::list_docker_containers(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1051,9 +1105,18 @@ async fn control_docker_container(
     session_id: String,
     container_id: String,
     action: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    ops::control_docker_container(&state.sessions, &session_id, &container_id, &action).await
+    ops::control_docker_container(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &container_id,
+        &action,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1061,16 +1124,160 @@ async fn read_docker_logs(
     session_id: String,
     container_id: String,
     tail: u16,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    ops::read_docker_logs(&state.sessions, &session_id, &container_id, tail).await
+    ops::read_docker_logs(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &container_id,
+        tail,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn open_docker_exec(
+    session_id: String,
+    container_id: String,
+    distro: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    if state.local_pty.session_kind(&session_id) == Some(LocalShellKind::Wsl) {
+        let pty = state.local_pty.clone();
+        let (exec_id, events) = tauri::async_runtime::spawn_blocking(move || {
+            pty.spawn_wsl_docker_exec(distro.as_deref(), &container_id)
+        })
+        .await
+        .map_err(|err| AppError::Io(format!("启动容器终端失败：{err}")))??;
+        tauri::async_runtime::spawn(forward_events(exec_id.clone(), events, app));
+        return Ok(exec_id);
+    }
+    let (exec_id, events) = state
+        .sessions
+        .open_docker_exec(&session_id, &container_id)
+        .await?;
+    tauri::async_runtime::spawn(forward_events(exec_id.clone(), events, app));
+    Ok(exec_id)
+}
+
+#[tauri::command]
+async fn list_docker_images(
+    session_id: String,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DockerImage>, AppError> {
+    ops::list_docker_images(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn remove_docker_image(
+    session_id: String,
+    image_id: String,
+    force: bool,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    ops::remove_docker_image(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &image_id,
+        force,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_docker_compose_projects(
+    session_id: String,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DockerComposeProject>, AppError> {
+    ops::list_docker_compose_projects(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn control_docker_compose(
+    session_id: String,
+    project: String,
+    action: String,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    ops::control_docker_compose(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &project,
+        &action,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_docker_compose_logs(
+    session_id: String,
+    project: String,
+    tail: u16,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    ops::read_docker_compose_logs(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        &project,
+        tail,
+        distro.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_listening_ports(
+    session_id: String,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ListeningPort>, AppError> {
+    ops::list_listening_ports(
+        &state.sessions,
+        &state.local_pty,
+        &session_id,
+        distro.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
 async fn system_metrics(
     session_id: String,
+    distro: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<SystemMetrics, AppError> {
+    if state.local_pty.session_kind(&session_id) == Some(LocalShellKind::Wsl) {
+        return state
+            .local_pty
+            .wsl_system_metrics(&session_id, distro.as_deref())
+            .await;
+    }
     state.sessions.system_metrics(&session_id).await
 }
 
@@ -1193,6 +1400,7 @@ pub fn run() {
             start_forward,
             stop_forward,
             remove_forward,
+            list_wsl_distros,
             list_processes_detailed,
             kill_process,
             list_systemd_services,
@@ -1201,6 +1409,13 @@ pub fn run() {
             list_docker_containers,
             control_docker_container,
             read_docker_logs,
+            open_docker_exec,
+            list_docker_images,
+            remove_docker_image,
+            list_docker_compose_projects,
+            control_docker_compose,
+            read_docker_compose_logs,
+            list_listening_ports,
             system_metrics,
         ])
         .run(tauri::generate_context!())

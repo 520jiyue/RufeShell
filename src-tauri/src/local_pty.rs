@@ -16,13 +16,22 @@ pub struct ElevationStatus {
 }
 
 use crate::{
-    domain::{AppError, LocalShellKind, SessionStatus},
-    sessions::SessionEvent,
+    domain::{
+        AppError, ListeningPort, LocalShellKind, ProcessDetail, SessionStatus, SystemMetrics,
+    },
+    sessions::{linux_metrics_command, parse_linux_metrics_output, SessionEvent},
 };
+
+struct LocalSessionEntry {
+    kind: LocalShellKind,
+    ops_enabled: bool,
+    pty: Arc<LocalPtySession>,
+    cpu_sample: Mutex<Option<(u64, u64)>>,
+}
 
 #[derive(Clone)]
 pub struct LocalPtyManager {
-    sessions: Arc<Mutex<HashMap<String, Arc<LocalPtySession>>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<LocalSessionEntry>>>>,
 }
 
 impl Default for LocalPtyManager {
@@ -61,10 +70,16 @@ impl LocalPtyManager {
         } else {
             spawn_conpty(id.clone(), kind, events.clone())?
         };
+        let entry = Arc::new(LocalSessionEntry {
+            kind,
+            ops_enabled: true,
+            pty: Arc::new(session),
+            cpu_sample: Mutex::new(None),
+        });
         self.sessions
             .lock()
             .expect("本地终端锁不可用")
-            .insert(id.clone(), Arc::new(session));
+            .insert(id.clone(), entry);
         let _ = events.send(SessionEvent::Status {
             session_id: id.clone(),
             status: SessionStatus::Connected,
@@ -74,27 +89,27 @@ impl LocalPtyManager {
     }
 
     pub fn input(&self, id: &str, bytes: &[u8]) -> Result<(), AppError> {
-        let session = self.get(id)?;
-        session.write_input(bytes)
+        let entry = self.get(id)?;
+        entry.pty.write_input(bytes)
     }
 
     pub fn resize(&self, id: &str, columns: u32, rows: u32) -> Result<(), AppError> {
         if columns == 0 || rows == 0 {
             return Ok(());
         }
-        let session = self.get(id)?;
-        session.resize(columns as i16, rows as i16)
+        let entry = self.get(id)?;
+        entry.pty.resize(columns as i16, rows as i16)
     }
 
     pub fn disconnect(&self, id: &str) -> Result<(), AppError> {
-        let session = self
+        let entry = self
             .sessions
             .lock()
             .expect("本地终端锁不可用")
             .remove(id)
             .ok_or(AppError::SessionNotFound)?;
-        session.close();
-        let _ = session.events().send(SessionEvent::Status {
+        entry.pty.close();
+        let _ = entry.pty.events().send(SessionEvent::Status {
             session_id: id.to_owned(),
             status: SessionStatus::Closed,
             message: None,
@@ -109,7 +124,62 @@ impl LocalPtyManager {
             .contains_key(id)
     }
 
-    fn get(&self, id: &str) -> Result<Arc<LocalPtySession>, AppError> {
+    pub fn session_kind(&self, id: &str) -> Option<LocalShellKind> {
+        self.sessions
+            .lock()
+            .expect("本地终端锁不可用")
+            .get(id)
+            .filter(|entry| entry.ops_enabled)
+            .map(|entry| entry.kind)
+    }
+
+    pub fn spawn_wsl_docker_exec(
+        &self,
+        distro: Option<&str>,
+        container_id: &str,
+    ) -> Result<(String, broadcast::Receiver<SessionEvent>), AppError> {
+        crate::ops::validate_container_id(container_id)?;
+        let id = format!("local-{}", Uuid::new_v4());
+        let (events, receiver) = broadcast::channel(512);
+        let session = platform::spawn_wsl_docker_exec(
+            id.clone(),
+            distro,
+            container_id,
+            events.clone(),
+        )?;
+        let entry = Arc::new(LocalSessionEntry {
+            kind: LocalShellKind::Wsl,
+            ops_enabled: false,
+            pty: Arc::new(session),
+            cpu_sample: Mutex::new(None),
+        });
+        self.sessions
+            .lock()
+            .expect("本地终端锁不可用")
+            .insert(id.clone(), entry);
+        let _ = events.send(SessionEvent::Status {
+            session_id: id.clone(),
+            status: SessionStatus::Connected,
+            message: None,
+        });
+        Ok((id, receiver))
+    }
+
+    pub async fn wsl_system_metrics(
+        &self,
+        id: &str,
+        distro: Option<&str>,
+    ) -> Result<SystemMetrics, AppError> {
+        let entry = self.get(id)?;
+        if entry.kind != LocalShellKind::Wsl || !entry.ops_enabled {
+            return Err(AppError::Validation("仅本地 WSL 会话支持 Linux 遥测".into()));
+        }
+        let has_sample = entry.cpu_sample.lock().expect("监控锁不可用").is_some();
+        let raw = exec_wsl_command(distro, linux_metrics_command(has_sample)).await?;
+        parse_linux_metrics_output(&raw, &entry.cpu_sample)
+    }
+
+    fn get(&self, id: &str) -> Result<Arc<LocalSessionEntry>, AppError> {
         self.sessions
             .lock()
             .expect("本地终端锁不可用")
@@ -117,6 +187,26 @@ impl LocalPtyManager {
             .cloned()
             .ok_or(AppError::SessionNotFound)
     }
+}
+
+pub async fn exec_wsl_command(distro: Option<&str>, command: &str) -> Result<String, AppError> {
+    platform::exec_wsl_command(distro, command).await
+}
+
+pub async fn list_wsl_distros() -> Result<Vec<String>, AppError> {
+    platform::list_wsl_distros().await
+}
+
+pub async fn list_windows_processes() -> Result<Vec<ProcessDetail>, AppError> {
+    platform::list_windows_processes().await
+}
+
+pub async fn kill_windows_process(pid: u32, force: bool) -> Result<(), AppError> {
+    platform::kill_windows_process(pid, force).await
+}
+
+pub async fn list_windows_listening_ports() -> Result<Vec<ListeningPort>, AppError> {
+    platform::list_windows_listening_ports().await
 }
 
 pub fn is_process_elevated() -> bool {
@@ -177,8 +267,8 @@ mod platform {
                 HPCON,
             },
             Pipes::{
-                CreateNamedPipeW, CreatePipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_WAIT,
+                CreateNamedPipeW, CreatePipe, PeekNamedPipe, PIPE_READMODE_BYTE,
+                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
             },
             Threading::{
                 CreateProcessW, CreateProcessWithTokenW, DeleteProcThreadAttributeList,
@@ -461,7 +551,7 @@ mod platform {
                 }
             }
             LocalShellKind::Cmd => ("cmd.exe", ""),
-            LocalShellKind::Wsl => ("wsl.exe", ""),
+            LocalShellKind::Wsl => ("wsl.exe", "--cd ~"),
         }
     }
 
@@ -799,6 +889,18 @@ mod platform {
 
     fn spawn_conpty_core<F, E>(
         kind: LocalShellKind,
+        on_output: F,
+        on_exit: E,
+    ) -> Result<ConPtyInner, AppError>
+    where
+        F: FnMut(&[u8]) + Send + 'static,
+        E: FnOnce() + Send + 'static,
+    {
+        spawn_conpty_core_cmdline(shell_command_line(kind), on_output, on_exit)
+    }
+
+    fn spawn_conpty_core_cmdline<F, E>(
+        mut cmdline: Vec<u16>,
         mut on_output: F,
         on_exit: E,
     ) -> Result<ConPtyInner, AppError>
@@ -873,7 +975,6 @@ mod platform {
             startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
             startup.lpAttributeList = attr_list;
 
-            let mut cmdline = shell_command_line(kind);
             let mut proc_info = PROCESS_INFORMATION::default();
             let working_dir = std::env::var_os("USERPROFILE").map(to_wide);
 
@@ -906,8 +1007,10 @@ mod platform {
 
             let out_read_box = HandleBox(out_read);
             std::thread::spawn(move || {
+                const MAX_BATCH: usize = 64 * 1024;
                 let handle = out_read_box;
-                let mut buf = [0u8; 4096];
+                let mut buf = [0u8; 32 * 1024];
+                let mut batch = Vec::with_capacity(8 * 1024);
                 loop {
                     let mut read = 0u32;
                     let ok = ReadFile(
@@ -920,7 +1023,43 @@ mod platform {
                     if ok == 0 || read == 0 {
                         break;
                     }
-                    on_output(&buf[..read as usize]);
+                    batch.extend_from_slice(&buf[..read as usize]);
+                    while batch.len() < MAX_BATCH {
+                        let mut avail = 0u32;
+                        if PeekNamedPipe(
+                            handle.0,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            &mut avail,
+                            ptr::null_mut(),
+                        ) == 0
+                            || avail == 0
+                        {
+                            break;
+                        }
+                        let to_read = (avail as usize)
+                            .min(buf.len())
+                            .min(MAX_BATCH.saturating_sub(batch.len()));
+                        if to_read == 0 {
+                            break;
+                        }
+                        let mut more = 0u32;
+                        if ReadFile(
+                            handle.0,
+                            buf.as_mut_ptr(),
+                            to_read as u32,
+                            &mut more,
+                            ptr::null_mut(),
+                        ) == 0
+                            || more == 0
+                        {
+                            break;
+                        }
+                        batch.extend_from_slice(&buf[..more as usize]);
+                    }
+                    on_output(&batch);
+                    batch.clear();
                 }
                 CloseHandle(handle.0);
                 on_exit();
@@ -940,12 +1079,47 @@ mod platform {
         kind: LocalShellKind,
         events: broadcast::Sender<SessionEvent>,
     ) -> Result<LocalPtySession, AppError> {
+        spawn_conpty_with_cmdline(id, shell_command_line(kind), events)
+    }
+
+    pub fn spawn_wsl_docker_exec(
+        id: String,
+        distro: Option<&str>,
+        container_id: &str,
+        events: broadcast::Sender<SessionEvent>,
+    ) -> Result<LocalPtySession, AppError> {
+        let normalized_distro = distro
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                let valid = validate_wsl_distro(value)?;
+                if valid.contains('"') || valid.contains('\\') {
+                    return Err(AppError::Validation("WSL 发行版名称无效".into()));
+                }
+                Ok(valid)
+            })
+            .transpose()?;
+        let mut cmd = String::from("wsl.exe");
+        if let Some(name) = normalized_distro {
+            cmd.push_str(&format!(" -d \"{name}\""));
+        }
+        cmd.push_str(&format!(
+            " -e docker exec -it {container_id} sh -lc \"command -v bash >/dev/null 2>&1 && exec bash || exec sh\""
+        ));
+        spawn_conpty_with_cmdline(id, to_wide(&cmd), events)
+    }
+
+    fn spawn_conpty_with_cmdline(
+        id: String,
+        cmdline: Vec<u16>,
+        events: broadcast::Sender<SessionEvent>,
+    ) -> Result<LocalPtySession, AppError> {
         let out_events = events.clone();
         let out_id = id.clone();
         let exit_events = events.clone();
         let exit_id = id;
-        let inner = spawn_conpty_core(
-            kind,
+        let inner = spawn_conpty_core_cmdline(
+            cmdline,
             move |bytes| {
                 let _ = out_events.send(SessionEvent::Output {
                     session_id: out_id.clone(),
@@ -1097,6 +1271,256 @@ mod platform {
         Ok(())
     }
 
+    fn looks_like_utf16_le(bytes: &[u8]) -> bool {
+        bytes.starts_with(&[0xFF, 0xFE]) || bytes.iter().skip(1).step_by(2).any(|&b| b == 0)
+    }
+
+    pub(super) fn decode_wsl_bytes(bytes: &[u8]) -> String {
+        if looks_like_utf16_le(bytes) {
+            let slice = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+            let units = slice
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_le_bytes(*chunk))
+                .collect::<Vec<_>>();
+            String::from_utf16_lossy(&units)
+        } else {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    }
+
+    pub(super) fn decode_wsl_list_output(bytes: &[u8]) -> Vec<String> {
+        decode_wsl_bytes(bytes)
+            .lines()
+            .map(|line| {
+                line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}' || c == '\0')
+            })
+            .filter(|line| !line.is_empty() && !line.eq_ignore_ascii_case("docker-desktop-data"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn validate_wsl_distro(distro: &str) -> Result<&str, AppError> {
+        let trimmed = distro.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 128
+            || trimmed.chars().any(|c| c.is_control() || c == '\0')
+        {
+            return Err(AppError::Validation("WSL 发行版名称无效".into()));
+        }
+        Ok(trimmed)
+    }
+
+    pub async fn list_wsl_distros() -> Result<Vec<String>, AppError> {
+        let mut cmd = tokio::process::Command::new("wsl.exe");
+        cmd.args(["-l", "-q"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output = tokio::time::timeout(Duration::from_secs(6), cmd.output())
+            .await
+            .map_err(|_| AppError::Io("读取 WSL 发行版列表超时".into()))?
+            .map_err(|err| AppError::Io(format!("无法启动 wsl.exe：{err}")))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(decode_wsl_list_output(&output.stdout))
+    }
+
+    pub async fn exec_wsl_command(distro: Option<&str>, command: &str) -> Result<String, AppError> {
+        let normalized_distro = distro
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(validate_wsl_distro)
+            .transpose()?;
+
+        let mut cmd = tokio::process::Command::new("wsl.exe");
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(name) = normalized_distro {
+            cmd.args(["-d", name]);
+        }
+        cmd.args(["-e", "sh", "-lc", command]);
+
+        let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+            .await
+            .map_err(|_| AppError::Io("WSL 命令执行超时".into()))?
+            .map_err(|err| AppError::Io(format!("执行 WSL 命令失败：{err}")))?;
+
+        if !output.status.success() {
+            if output.stdout.is_empty() && !output.stderr.is_empty() {
+                return Err(AppError::Io(
+                    decode_wsl_bytes(&output.stderr).trim().to_owned(),
+                ));
+            }
+            if !output.stdout.is_empty() && looks_like_utf16_le(&output.stdout) {
+                return Err(AppError::Io(
+                    decode_wsl_bytes(&output.stdout).trim().to_owned(),
+                ));
+            }
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn run_hidden_command(exe: &str, args: &[&str]) -> Result<std::process::Output, AppError> {
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        tokio::time::timeout(Duration::from_secs(10), cmd.output())
+            .await
+            .map_err(|_| AppError::Io(format!("执行命令 {exe} 超时")))?
+            .map_err(|err| AppError::Io(format!("无法执行 {exe}：{err}")))
+    }
+
+    pub(super) fn parse_windows_tasklist_csv(text: &str) -> Vec<ProcessDetail> {
+        let mut processes = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let cols = line
+                .split("\",\"")
+                .map(|part| part.trim_matches('"'))
+                .collect::<Vec<_>>();
+            if cols.len() < 5 {
+                continue;
+            }
+            let Ok(pid) = cols[1].trim().parse::<u32>() else {
+                continue;
+            };
+            let digits = cols[4]
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>();
+            let memory_bytes = digits.parse::<u64>().unwrap_or(0) * 1024;
+            processes.push(ProcessDetail {
+                pid,
+                user: cols[2].trim().to_owned(),
+                cpu_percent: 0.0,
+                memory_bytes,
+                stat: format!("#{}", cols[3].trim()),
+                command: cols[0].trim().to_owned(),
+            });
+        }
+        processes.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes).then_with(|| a.pid.cmp(&b.pid)));
+        processes
+    }
+
+    pub(super) fn parse_windows_netstat(
+        text: &str,
+        pid_names: &HashMap<u32, String>,
+    ) -> Vec<ListeningPort> {
+        let mut seen = std::collections::HashSet::new();
+        let mut ports = Vec::new();
+        for line in text.lines() {
+            let cols = line.split_whitespace().collect::<Vec<_>>();
+            if cols.len() < 4 {
+                continue;
+            }
+            let proto = cols[0].to_ascii_uppercase();
+            let (local_addr, pid_str) = match proto.as_str() {
+                "TCP" if cols.len() >= 5 && cols[3].eq_ignore_ascii_case("LISTENING") => {
+                    (cols[1], cols[4])
+                }
+                "UDP" => (cols[1], cols[cols.len() - 1]),
+                _ => continue,
+            };
+            let Some((host_part, port_str)) = local_addr.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(port) = port_str.parse::<u16>() else {
+                continue;
+            };
+            let pid = pid_str.parse::<u32>().ok();
+            let process_name = pid
+                .and_then(|id| pid_names.get(&id))
+                .cloned()
+                .unwrap_or_default();
+            let key = (proto.clone(), host_part.to_owned(), port, pid);
+            if !seen.insert(key) {
+                continue;
+            }
+            ports.push(ListeningPort {
+                protocol: proto,
+                local_address: host_part.to_owned(),
+                port,
+                pid,
+                process_name,
+            });
+        }
+        ports.sort_by(|a, b| {
+            a.port
+                .cmp(&b.port)
+                .then_with(|| a.protocol.cmp(&b.protocol))
+                .then_with(|| a.local_address.cmp(&b.local_address))
+        });
+        ports
+    }
+
+    pub async fn list_windows_processes() -> Result<Vec<ProcessDetail>, AppError> {
+        let output = run_hidden_command("tasklist.exe", &["/FO", "CSV", "/NH"]).await?;
+        if !output.status.success() {
+            return Err(AppError::Io("读取 Windows 进程列表失败".into()));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_windows_tasklist_csv(&text))
+    }
+
+    pub async fn kill_windows_process(pid: u32, force: bool) -> Result<(), AppError> {
+        if pid <= 4 {
+            return Err(AppError::Validation("禁止结束 PID <= 4 的系统关键进程".into()));
+        }
+        let pid_str = pid.to_string();
+        let args: Vec<&str> = if force {
+            vec!["/F", "/PID", &pid_str]
+        } else {
+            vec!["/PID", &pid_str]
+        };
+        let output = run_hidden_command("taskkill.exe", &args).await?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let out = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let detail = if !err.is_empty() { err } else { out };
+            return Err(AppError::Io(if detail.is_empty() {
+                format!("结束进程 {pid} 失败（可能需要管理员权限）")
+            } else {
+                detail
+            }));
+        }
+        Ok(())
+    }
+
+    pub async fn list_windows_listening_ports() -> Result<Vec<ListeningPort>, AppError> {
+        let (netstat_res, tasklist_res) = tokio::join!(
+            run_hidden_command("netstat.exe", &["-ano"]),
+            run_hidden_command("tasklist.exe", &["/FO", "CSV", "/NH"])
+        );
+        let netstat_out = netstat_res?;
+        if !netstat_out.status.success() {
+            return Err(AppError::Io("读取 Windows 网络端口状态失败".into()));
+        }
+        let mut pid_names = HashMap::new();
+        if let Ok(task_out) = tasklist_res {
+            let task_text = String::from_utf8_lossy(&task_out.stdout);
+            for proc_item in parse_windows_tasklist_csv(&task_text) {
+                pid_names.insert(proc_item.pid, proc_item.command);
+            }
+        }
+        let netstat_text = String::from_utf8_lossy(&netstat_out.stdout);
+        Ok(parse_windows_netstat(&netstat_text, &pid_names))
+    }
+
     pub fn maybe_run_elevated_pty_bridge() -> Option<i32> {
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -1208,6 +1632,26 @@ mod platform {
         Err(AppError::Validation("仅 Windows 支持切换标准权限重启".into()))
     }
 
+    pub async fn list_wsl_distros() -> Result<Vec<String>, AppError> {
+        Ok(Vec::new())
+    }
+
+    pub async fn exec_wsl_command(_distro: Option<&str>, _command: &str) -> Result<String, AppError> {
+        Err(AppError::Validation("仅 Windows 支持本地 WSL 命令".into()))
+    }
+
+    pub async fn list_windows_processes() -> Result<Vec<ProcessDetail>, AppError> {
+        Err(AppError::Validation("仅 Windows 支持本机进程面板".into()))
+    }
+
+    pub async fn kill_windows_process(_pid: u32, _force: bool) -> Result<(), AppError> {
+        Err(AppError::Validation("仅 Windows 支持结束本机进程".into()))
+    }
+
+    pub async fn list_windows_listening_ports() -> Result<Vec<ListeningPort>, AppError> {
+        Err(AppError::Validation("仅 Windows 支持本机端口排查".into()))
+    }
+
     pub fn maybe_run_elevated_pty_bridge() -> Option<i32> {
         None
     }
@@ -1246,6 +1690,15 @@ mod platform {
         _events: broadcast::Sender<SessionEvent>,
     ) -> Result<LocalPtySession, AppError> {
         Err(AppError::Validation("仅 Windows 支持管理员权限内置终端".into()))
+    }
+
+    pub fn spawn_wsl_docker_exec(
+        _id: String,
+        _distro: Option<&str>,
+        _container_id: &str,
+        _events: broadcast::Sender<SessionEvent>,
+    ) -> Result<LocalPtySession, AppError> {
+        Err(AppError::Validation("仅 Windows 支持 WSL 容器终端".into()))
     }
 }
 
@@ -1300,7 +1753,7 @@ mod tests {
         assert!(pwsh_exe == "pwsh.exe" || pwsh_exe == "powershell.exe");
         assert_eq!(pwsh_args, "-NoLogo");
         assert_eq!(platform::resolve_shell_spec(LocalShellKind::Cmd), ("cmd.exe", ""));
-        assert_eq!(platform::resolve_shell_spec(LocalShellKind::Wsl), ("wsl.exe", ""));
+        assert_eq!(platform::resolve_shell_spec(LocalShellKind::Wsl), ("wsl.exe", "--cd ~"));
     }
 
     #[test]
@@ -1310,5 +1763,50 @@ mod tests {
             out.contains("BRIDGE_OK"),
             "Named-pipe ConPTY bridge should capture echoed output, got: {out:?}"
         );
+    }
+
+    #[test]
+    fn parses_wsl_utf16_and_utf8_distro_lists() {
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for ch in "Ubuntu\r\ndocker-desktop-data\r\nDebian\r\n".encode_utf16() {
+            utf16.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(
+            platform::decode_wsl_list_output(&utf16),
+            vec!["Ubuntu".to_owned(), "Debian".to_owned()]
+        );
+        assert_eq!(
+            platform::decode_wsl_list_output(b"Ubuntu-22.04\ndocker-desktop\n"),
+            vec!["Ubuntu-22.04".to_owned(), "docker-desktop".to_owned()]
+        );
+    }
+
+    #[test]
+    fn parses_windows_tasklist_and_netstat_ports() {
+        let csv = "\"System\",\"4\",\"Services\",\"0\",\"84 K\"\r\n\"node.exe\",\"12345\",\"Console\",\"1\",\"102,400 K\"\r\n";
+        let procs = platform::parse_windows_tasklist_csv(csv);
+        assert_eq!(procs.len(), 2);
+        assert_eq!(procs[0].pid, 12345);
+        assert_eq!(procs[0].command, "node.exe");
+        assert_eq!(procs[0].memory_bytes, 102400 * 1024);
+
+        let mut pid_names = HashMap::new();
+        for p in &procs {
+            pid_names.insert(p.pid, p.command.clone());
+        }
+        let netstat = "\
+Active Connections\r\n\
+  Proto  Local Address          Foreign Address        State           PID\r\n\
+  TCP    127.0.0.1:5173         0.0.0.0:0              LISTENING       12345\r\n\
+  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4\r\n\
+  TCP    127.0.0.1:5173         127.0.0.1:54321        ESTABLISHED     12345\r\n\
+  UDP    [::]:5353              *:*                                    12345\r\n";
+        let ports = platform::parse_windows_netstat(netstat, &pid_names);
+        assert_eq!(ports.len(), 3);
+        assert_eq!(ports[0].port, 445);
+        assert_eq!(ports[1].port, 5173);
+        assert_eq!(ports[1].process_name, "node.exe");
+        assert_eq!(ports[2].protocol, "UDP");
+        assert_eq!(ports[2].port, 5353);
     }
 }

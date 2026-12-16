@@ -266,6 +266,28 @@ export interface DockerContainer {
   ports: string;
 }
 
+export interface DockerImage {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  created: string;
+}
+
+export interface DockerComposeProject {
+  name: string;
+  status: string;
+  config_files: string;
+}
+
+export interface ListeningPort {
+  protocol: string;
+  local_address: string;
+  port: number;
+  pid: number | null;
+  process_name: string;
+}
+
 export interface ProcessMetric {
   name: string;
   cpu_percent: number;
@@ -324,13 +346,15 @@ export type SessionEvent =
   | { kind: "output"; session_id: string; data: string };
 
 export type SessionMode = "terminal" | "dual" | "ops";
-export type OpsTab = "trends" | "processes" | "services" | "docker" | "forwards";
+export type OpsTab = "trends" | "ports" | "processes" | "services" | "docker" | "forwards";
 
 export interface Session {
   id: string;
   kind: "ssh" | "local";
   localShell?: LocalShellKind;
   localElevated?: boolean;
+  wslDistro?: string;
+  isDockerExec?: boolean;
   profile: Connection;
   terminal: Terminal;
   fit: FitAddon;

@@ -148,6 +148,7 @@ struct Session {
     password: Option<String>,
     host_key: String,
     forwarded: ForwardedRegistry,
+    close_channel_only: bool,
 }
 
 pub struct SessionManager {
@@ -158,6 +159,50 @@ impl Default for SessionManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub(crate) fn linux_metrics_command(has_cpu_sample: bool) -> &'static str {
+    if has_cpu_sample {
+        "printf '\\036HOST\\n'; hostname; printf '\\036SYSTEM\\n'; uname -srm; printf '\\036CPU\\n'; cat /proc/stat; printf '\\036MEMORY\\n'; cat /proc/meminfo; printf '\\036LOAD\\n'; cat /proc/loadavg; printf '\\036DISK\\n'; df -P -k /; printf '\\036MOUNTS\\n'; df -P -k -x tmpfs -x devtmpfs -x overlay; printf '\\036UPTIME\\n'; cat /proc/uptime; printf '\\036NETWORK\\n'; cat /proc/net/dev; printf '\\036PROCESSES\\n'; ps -eo comm,pcpu,rss --sort=-pcpu | head -n 15; printf '\\036COMPLETE\\n'"
+    } else {
+        "printf '\\036HOST\\n'; hostname; printf '\\036SYSTEM\\n'; uname -srm; printf '\\036CPU\\n'; cat /proc/stat; sleep 0.35; printf '\\036CPU\\n'; cat /proc/stat; printf '\\036MEMORY\\n'; cat /proc/meminfo; printf '\\036LOAD\\n'; cat /proc/loadavg; printf '\\036DISK\\n'; df -P -k /; printf '\\036MOUNTS\\n'; df -P -k -x tmpfs -x devtmpfs -x overlay; printf '\\036UPTIME\\n'; cat /proc/uptime; printf '\\036NETWORK\\n'; cat /proc/net/dev; printf '\\036PROCESSES\\n'; ps -eo comm,pcpu,rss --sort=-pcpu | head -n 15; printf '\\036COMPLETE\\n'"
+    }
+}
+
+pub(crate) fn parse_linux_metrics_output(
+    raw_text: &str,
+    cpu_sample: &StdMutex<Option<(u64, u64)>>,
+) -> Result<SystemMetrics, AppError> {
+    let text = raw_text.replace("\r\n", "\n");
+    let text = text.split("\u{1e}COMPLETE\n").next().unwrap_or_default();
+    if !text.starts_with("\u{1e}HOST\n") || !text.contains("\u{1e}UPTIME\n") {
+        return Err(AppError::Ssh(
+            "服务器资源数据不完整，请确认 Linux 的 /proc 和 df 命令可用".into(),
+        ));
+    }
+    let samples = text
+        .lines()
+        .filter(|line| line.starts_with("cpu "))
+        .collect::<Vec<_>>();
+    let normalized = text
+        .lines()
+        .filter(|line| !line.starts_with("cpu "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let normalized = format!(
+        "\u{1e}CPU\n{}\n{normalized}",
+        samples.last().copied().unwrap_or_default()
+    );
+    let previous = if samples.len() > 1 {
+        Some(cpu_times(samples[0])?)
+    } else {
+        *cpu_sample.lock().expect("监控锁不可用")
+    };
+    let last_cpu = samples.last().copied().unwrap_or_default();
+    let metrics = parse_metrics(&normalized, previous)?;
+    let (total, idle) = cpu_times(last_cpu)?;
+    *cpu_sample.lock().expect("监控锁不可用") = Some((total, idle));
+    Ok(metrics)
 }
 
 impl SessionManager {
@@ -235,6 +280,7 @@ impl SessionManager {
             host_key: expected_host_key.expect("已验证主机公钥"),
             monitor: Mutex::new(None),
             forwarded,
+            close_channel_only: false,
         });
         self.sessions
             .lock()
@@ -283,6 +329,49 @@ impl SessionManager {
         Ok(())
     }
 
+    pub async fn open_docker_exec(
+        &self,
+        id: &str,
+        container_id: &str,
+    ) -> Result<(String, broadcast::Receiver<SessionEvent>), AppError> {
+        crate::ops::validate_container_id(container_id)?;
+        let parent = self.get(id)?;
+        let mut channel = parent.handle.lock().await.channel_open_session().await?;
+        channel
+            .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
+            .await?;
+        wait_for_request(&mut channel, "容器终端").await?;
+        let command = format!(
+            "docker exec -it {container_id} sh -lc 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'"
+        );
+        channel.exec(true, command).await?;
+        wait_for_request(&mut channel, "进入容器终端").await?;
+
+        let (reader, writer) = channel.split();
+        let (events, receiver) = broadcast::channel(512);
+        let exec_id = Uuid::new_v4().to_string();
+        let session = Arc::new(Session {
+            handle: parent.handle.clone(),
+            monitor: Mutex::new(None),
+            terminal: Mutex::new(Some(writer)),
+            sftp: Mutex::new(None),
+            events: events.clone(),
+            cpu_sample: StdMutex::new(None),
+            profile: parent.profile.clone(),
+            password: parent.password.clone(),
+            host_key: parent.host_key.clone(),
+            forwarded: Arc::new(StdMutex::new(HashMap::new())),
+            close_channel_only: true,
+        });
+        self.sessions
+            .lock()
+            .expect("会话锁不可用")
+            .insert(exec_id.clone(), session);
+        emit(&events, &exec_id, SessionStatus::Connected, None);
+        tokio::spawn(read_terminal(exec_id.clone(), reader, events));
+        Ok((exec_id, receiver))
+    }
+
     pub async fn disconnect(&self, id: &str) -> Result<(), AppError> {
         let session = self
             .sessions
@@ -290,6 +379,14 @@ impl SessionManager {
             .expect("会话锁不可用")
             .remove(id)
             .ok_or(AppError::SessionNotFound)?;
+        if session.close_channel_only {
+            if let Some(writer) = session.terminal.lock().await.take() {
+                let _ = writer.eof().await;
+                let _ = writer.close().await;
+            }
+            emit(&session.events, id, SessionStatus::Closed, None);
+            return Ok(());
+        }
         session
             .handle
             .lock()
@@ -444,8 +541,9 @@ impl SessionManager {
         }
         let handle = slot.as_mut().expect("监控连接已建立");
         let mut channel = handle.channel_open_session().await?;
+        let has_sample = session.cpu_sample.lock().expect("监控锁不可用").is_some();
         channel
-            .exec(true, "printf '\\036HOST\\n'; hostname; printf '\\036SYSTEM\\n'; uname -srm; printf '\\036CPU\\n'; cat /proc/stat; sleep 0.6; printf '\\036CPU\\n'; cat /proc/stat; printf '\\036MEMORY\\n'; cat /proc/meminfo; printf '\\036LOAD\\n'; cat /proc/loadavg; printf '\\036DISK\\n'; df -P -k /; printf '\\036MOUNTS\\n'; df -P -k -x tmpfs -x devtmpfs -x overlay; printf '\\036UPTIME\\n'; cat /proc/uptime; printf '\\036NETWORK\\n'; cat /proc/net/dev; printf '\\036PROCESSES\\n'; ps -eo comm,pcpu,rss --sort=-pcpu; printf '\\036COMPLETE\\n'")
+            .exec(true, linux_metrics_command(has_sample))
             .await?;
         wait_for_request(&mut channel, "资源监控").await?;
         let mut output = Vec::new();
@@ -487,7 +585,6 @@ impl SessionManager {
         }
         let text = String::from_utf8(output)
             .map_err(|_| AppError::Ssh("服务器监控数据格式错误".into()))?;
-        let text = text.split("\u{1e}COMPLETE\n").next().unwrap_or_default();
         if exit_status.is_some_and(|status| status != 0) {
             let detail = String::from_utf8_lossy(&stderr);
             return Err(AppError::Ssh(format!(
@@ -495,34 +592,7 @@ impl SessionManager {
                 detail.trim()
             )));
         }
-        if !text.starts_with("\u{1e}HOST\n") || !text.contains("\u{1e}UPTIME\n") {
-            return Err(AppError::Ssh(
-                "服务器资源数据不完整，请确认 Linux 的 /proc 和 df 命令可用".into(),
-            ));
-        }
-        let samples = text
-            .lines()
-            .filter(|line| line.starts_with("cpu "))
-            .collect::<Vec<_>>();
-        let normalized = text
-            .lines()
-            .filter(|line| !line.starts_with("cpu "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let normalized = format!(
-            "\u{1e}CPU\n{}\n{normalized}",
-            samples.last().copied().unwrap_or_default()
-        );
-        let previous = if samples.len() > 1 {
-            Some(cpu_times(samples[0])?)
-        } else {
-            *session.cpu_sample.lock().expect("监控锁不可用")
-        };
-        let last_cpu = samples.last().copied().unwrap_or_default();
-        let metrics = parse_metrics(&normalized, previous)?;
-        let (total, idle) = cpu_times(last_cpu)?;
-        *session.cpu_sample.lock().expect("监控锁不可用") = Some((total, idle));
-        Ok(metrics)
+        parse_linux_metrics_output(&text, &session.cpu_sample)
         }
         .await;
         if result.is_err() {
@@ -1001,15 +1071,55 @@ async fn read_terminal(
     mut terminal: ChannelReadHalf,
     events: broadcast::Sender<SessionEvent>,
 ) {
+    const MAX_BATCH_BYTES: usize = 64 * 1024;
+    const COALESCE_WINDOW: Duration = Duration::from_millis(8);
+
+    let mut pending: Vec<u8> = Vec::new();
+    let mut deadline: Option<tokio::time::Instant> = None;
+
+    let flush = |pending: &mut Vec<u8>, deadline: &mut Option<tokio::time::Instant>| {
+        if !pending.is_empty() {
+            let chunk = std::mem::take(pending);
+            let _ = events.send(SessionEvent::Output {
+                session_id: id.clone(),
+                data: BASE64.encode(chunk),
+            });
+        }
+        *deadline = None;
+    };
+
     loop {
-        match terminal.wait().await {
+        let msg = if let Some(target_time) = deadline {
+            tokio::select! {
+                biased;
+                msg = terminal.wait() => msg,
+                _ = tokio::time::sleep_until(target_time) => {
+                    flush(&mut pending, &mut deadline);
+                    continue;
+                }
+            }
+        } else {
+            terminal.wait().await
+        };
+
+        match msg {
             Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                let _ = events.send(SessionEvent::Output {
-                    session_id: id.clone(),
-                    data: BASE64.encode(data),
-                });
+                if pending.is_empty() && data.len() < 256 {
+                    let _ = events.send(SessionEvent::Output {
+                        session_id: id.clone(),
+                        data: BASE64.encode(&data),
+                    });
+                    continue;
+                }
+                pending.extend_from_slice(&data);
+                if pending.len() >= MAX_BATCH_BYTES {
+                    flush(&mut pending, &mut deadline);
+                } else if deadline.is_none() {
+                    deadline = Some(tokio::time::Instant::now() + COALESCE_WINDOW);
+                }
             }
             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                flush(&mut pending, &mut deadline);
                 emit(
                     &events,
                     &id,

@@ -10,7 +10,6 @@ dialog {
 
 dialog::backdrop {
   background: var(--bg-backdrop);
-  backdrop-filter: blur(7px);
 }
 
 dialog form {
@@ -1074,6 +1073,31 @@ dialog.wide-dialog {
   max-height: 46vh;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.ops-log-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ops-log-filterbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ops-log-filterbar input[type="search"] {
+  flex: 1;
+  min-width: 180px;
+}
+
+.ops-log-mark {
+  background: rgba(250, 204, 21, 0.28);
+  color: var(--text-primary);
+  border-radius: 3px;
+  padding: 0 2px;
 }
 
 .danger-btn {

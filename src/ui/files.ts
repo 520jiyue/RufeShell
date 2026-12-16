@@ -1,7 +1,7 @@
 import { api, dialogs, friendlyError, onDragDropEvent } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
-import { getActiveSession, state } from "../state.ts";
+import { getActiveSession, state, supportsSftp } from "../state.ts";
 import type { Session } from "../types.ts";
 import {
   $,
@@ -213,12 +213,13 @@ function clearFileDrop(): void {
 }
 
 export function toggleFilesPanel(): void {
+  const session = getActiveSession();
+  if (session && !supportsSftp(session)) return;
   const hidden = $("#files-panel").classList.toggle("hidden");
   $("#files-resizer").classList.toggle("hidden", hidden);
   const toggleBtn = $<HTMLButtonElement>("#toggle-files");
   toggleBtn.classList.toggle("active", !hidden);
   toggleBtn.title = t(hidden ? "session.showFiles" : "session.hideFiles");
-  const session = getActiveSession();
   if (session) requestAnimationFrame(() => session.fit.fit());
 }
 

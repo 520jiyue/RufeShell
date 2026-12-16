@@ -1438,8 +1438,26 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   padding-bottom: 8px;
+}
+
+.ops-wsl-distro {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ops-wsl-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ops-wsl-distro .ui-select {
+  min-width: 140px;
 }
 
 .ops-tabs {
@@ -1649,6 +1667,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  contain: layout style;
   border: 1px solid var(--border);
   border-top: 0;
   border-radius: 0 0 8px 8px;
@@ -1667,12 +1686,69 @@
   grid-template-columns: 64px 92px 62px 78px 54px 1fr 122px;
 }
 
+.ports-cols {
+  grid-template-columns: 68px 86px minmax(120px, 0.9fr) 82px minmax(150px, 1.3fr) 118px;
+}
+
 .svc-cols {
   grid-template-columns: 200px 118px 1fr 176px;
 }
 
+.docker-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.docker-subtab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.docker-subtab:hover {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.docker-subtab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+
+.docker-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.docker-subpanel.hidden {
+  display: none;
+}
+
 .docker-cols {
-  grid-template-columns: minmax(195px, 1.25fr) 166px 158px minmax(185px, 1.35fr) 172px;
+  grid-template-columns: minmax(185px, 1.2fr) 156px 148px minmax(165px, 1.2fr) minmax(248px, auto);
+}
+
+.docker-img-cols {
+  grid-template-columns: minmax(180px, 1.5fr) 110px 116px 88px 130px 92px;
+}
+
+.docker-compose-cols {
+  grid-template-columns: minmax(130px, 0.9fr) 150px minmax(180px, 1.4fr) minmax(250px, auto);
+}
+
+.docker-cols .ops-row-actions,
+.docker-compose-cols .ops-row-actions {
+  flex-wrap: wrap;
 }
 
 .ops-summary-pill {

@@ -149,7 +149,6 @@
   display: grid;
   grid-template-columns: 252px 1fr;
   min-height: 0;
-  transition: grid-template-columns 0.18s ease;
 }
 
 .app-shell.sidebar-collapsed .workspace {
@@ -614,8 +613,7 @@
   top: 20px;
   width: 380px;
   height: 200px;
-  background: radial-gradient(circle, var(--accent-soft), transparent 70%);
-  filter: blur(26px);
+  background: radial-gradient(ellipse at center, var(--accent-soft), transparent 72%);
   pointer-events: none;
 }
 

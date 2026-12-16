@@ -1,7 +1,12 @@
 import { api, friendlyError } from "../api.ts";
 import { formatLocaleClock, onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
-import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
+import {
+  getActiveSession,
+  persistWorkbenchState,
+  state,
+  supportsLinuxOps,
+} from "../state.ts";
 import type { Session, SystemMetrics } from "../types.ts";
 import { $, attachHorizontalResizer, escapeHtml, formatBytes, formatUptime, notify } from "../utils.ts";
 import { refreshTrendsIfVisible } from "./ops.ts";
@@ -247,11 +252,22 @@ function updateMetricsFooter(): void {
 }
 
 export async function fetchAndRenderMetrics(session: Session): Promise<void> {
-  if (session.refreshingMetrics || session.status !== "connected") return;
+  if (
+    session.refreshingMetrics ||
+    session.status !== "connected" ||
+    document.hidden ||
+    state.activeId !== session.id
+  ) {
+    return;
+  }
+  const metricsVisible =
+    (session.mode === "terminal" && !$("#metrics-panel").classList.contains("hidden")) ||
+    (session.mode === "ops" && session.opsTab === "trends");
+  if (!metricsVisible) return;
   session.refreshingMetrics = true;
 
   try {
-    const metrics = await api.systemMetrics(session.id);
+    const metrics = await api.systemMetrics(session.id, session.wslDistro);
     const history = state.cpuHistory.get(session.id) ?? [];
     if (metrics.cpu_percent !== null) history.push(metrics.cpu_percent);
     const trimmedCpu = history.slice(-40);
@@ -397,7 +413,7 @@ export function startMetrics(session: Session): void {
 export function restartAllMetricsTimers(): void {
   updateMetricsFooter();
   for (const session of state.sessions.values()) {
-    if (session.status === "connected") {
+    if (session.status === "connected" && supportsLinuxOps(session)) {
       if (session.metricsTimer !== undefined) {
         window.clearInterval(session.metricsTimer);
         session.metricsTimer = undefined;
@@ -439,13 +455,27 @@ export function initMetricsPanel(): void {
     toggle.closest(".metrics-group")?.classList.toggle("is-collapsed", isSectionCollapsed(key));
   });
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const session = getActiveSession();
+    if (session && session.status === "connected" && supportsLinuxOps(session)) {
+      void fetchAndRenderMetrics(session);
+    }
+  });
+
   toggleBtn.addEventListener("click", () => {
+    const session = getActiveSession();
+    if (session && !supportsLinuxOps(session)) return;
     const hidden = panel.classList.toggle("hidden");
     resizer.classList.toggle("hidden", hidden);
     toggleBtn.classList.toggle("active", !hidden);
     toggleBtn.title = t(hidden ? "session.showMetrics" : "session.hideMetrics");
-    const session = getActiveSession();
-    if (session) requestAnimationFrame(() => session.fit.fit());
+    if (session) {
+      if (!hidden && session.status === "connected" && supportsLinuxOps(session)) {
+        void fetchAndRenderMetrics(session);
+      }
+      requestAnimationFrame(() => session.fit.fit());
+    }
   });
 
   attachHorizontalResizer({

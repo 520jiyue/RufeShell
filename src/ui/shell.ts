@@ -229,14 +229,35 @@ export function mountShell(): void {
               <div class="ops-header">
                 <div class="ops-tabs" role="tablist">
                   <button type="button" class="ops-tab active" data-ops-tab="trends">${icon("activity")}<span data-i18n="ops.tabTrends">资源历史与告警</span></button>
+                  <button type="button" class="ops-tab" data-ops-tab="ports">${icon("network")}<span data-i18n="ops.tabPorts">端口占用</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="processes">${icon("terminal")}<span data-i18n="ops.tabProcesses">进程管理</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="services">${icon("settings")}<span data-i18n="ops.tabServices">Systemd 服务</span></button>
-                  <button type="button" class="ops-tab" data-ops-tab="docker">${icon("box")}<span data-i18n="ops.tabDocker">Docker 容器</span></button>
+                  <button type="button" class="ops-tab" data-ops-tab="docker">${icon("box")}<span data-i18n="ops.tabDocker">Docker 管理</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="forwards">${icon("network")}<span data-i18n="ops.tabForwards">端口转发</span></button>
+                </div>
+                <div id="ops-wsl-distro-wrap" class="ops-wsl-distro hidden">
+                  <span class="ops-wsl-label" data-i18n="ops.wslDistroLabel">WSL 发行版</span>
+                  <select id="ops-wsl-distro" class="is-compact" data-i18n-aria="ops.wslDistroLabel" aria-label="WSL 发行版"></select>
                 </div>
               </div>
               <div class="ops-body">
                 <div id="ops-trends-panel" class="ops-panel"></div>
+                <div id="ops-ports-panel" class="ops-panel hidden">
+                  <div class="ops-filterbar">
+                    <input id="ops-ports-search" type="search" data-i18n-placeholder="ops.portsSearch" placeholder="搜索端口 / 进程名 / PID / 地址（如 8080、3000、node）…" />
+                    <select id="ops-ports-proto">
+                      <option value="all" data-i18n="ops.portsProtoAll">全部协议</option>
+                      <option value="TCP">TCP</option>
+                      <option value="UDP">UDP</option>
+                    </select>
+                    <span id="ops-ports-summary" class="ops-summary-pill"></span>
+                    <button id="ops-ports-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                  </div>
+                  <div class="ops-table-head ports-cols">
+                    <span data-i18n="ops.portsColProto">协议</span><span data-i18n="ops.portsColPort">端口</span><span data-i18n="ops.portsColAddr">监听地址</span><span data-i18n="ops.colPid">PID</span><span data-i18n="ops.portsColProc">占用进程</span><span data-i18n="common.action">操作</span>
+                  </div>
+                  <div id="ops-ports-list" class="ops-table-list"></div>
+                </div>
                 <div id="ops-processes-panel" class="ops-panel hidden">
                   <div class="ops-filterbar">
                     <input id="ops-proc-search" type="search" data-i18n-placeholder="ops.procSearch" placeholder="搜索进程名 / PID / 用户 / 命令行…" />
@@ -269,20 +290,49 @@ export function mountShell(): void {
                   <div id="ops-svc-list" class="ops-table-list"></div>
                 </div>
                 <div id="ops-docker-panel" class="ops-panel hidden">
-                  <div class="ops-filterbar">
-                    <input id="ops-docker-search" type="search" data-i18n-placeholder="ops.dockerSearch" placeholder="搜索容器名 / ID / 镜像…" />
-                    <select id="ops-docker-filter" data-i18n-aria="ops.dockerFilterAria" aria-label="容器状态筛选">
-                      <option value="all" data-i18n="ops.dockerAll">全部容器</option>
-                      <option value="running" data-i18n="ops.dockerRunning">仅运行中</option>
-                      <option value="stopped" data-i18n="ops.dockerStopped">已停止</option>
-                    </select>
-                    <span id="ops-docker-summary" class="ops-summary-pill"></span>
-                    <button id="ops-docker-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                  <div class="docker-subtabs" role="tablist">
+                    <button type="button" class="docker-subtab active" data-docker-view="containers" data-i18n="ops.dockerViewContainers">容器</button>
+                    <button type="button" class="docker-subtab" data-docker-view="images" data-i18n="ops.dockerViewImages">镜像</button>
+                    <button type="button" class="docker-subtab" data-docker-view="compose" data-i18n="ops.dockerViewCompose">Compose 项目</button>
                   </div>
-                  <div class="ops-table-head docker-cols">
-                    <span data-i18n="ops.colContainer">容器 / 镜像</span><span data-i18n="common.status">状态</span><span data-i18n="ops.colResources">资源占用</span><span data-i18n="ops.colPorts">端口映射</span><span data-i18n="common.action">操作</span>
+                  <div id="ops-docker-containers-view" class="docker-subpanel">
+                    <div class="ops-filterbar">
+                      <input id="ops-docker-search" type="search" data-i18n-placeholder="ops.dockerSearch" placeholder="搜索容器名 / ID / 镜像…" />
+                      <select id="ops-docker-filter" data-i18n-aria="ops.dockerFilterAria" aria-label="容器状态筛选">
+                        <option value="all" data-i18n="ops.dockerAll">全部容器</option>
+                        <option value="running" data-i18n="ops.dockerRunning">仅运行中</option>
+                        <option value="stopped" data-i18n="ops.dockerStopped">已停止</option>
+                      </select>
+                      <span id="ops-docker-summary" class="ops-summary-pill"></span>
+                      <button id="ops-docker-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                    </div>
+                    <div class="ops-table-head docker-cols">
+                      <span data-i18n="ops.colContainer">容器 / 镜像</span><span data-i18n="common.status">状态</span><span data-i18n="ops.colResources">资源占用</span><span data-i18n="ops.colPorts">端口映射</span><span data-i18n="common.action">操作</span>
+                    </div>
+                    <div id="ops-docker-list" class="ops-table-list"></div>
                   </div>
-                  <div id="ops-docker-list" class="ops-table-list"></div>
+                  <div id="ops-docker-images-view" class="docker-subpanel hidden">
+                    <div class="ops-filterbar">
+                      <input id="ops-docker-images-search" type="search" data-i18n-placeholder="ops.dockerImagesSearch" placeholder="搜索镜像仓库 / 标签 / ID…" />
+                      <span id="ops-docker-images-summary" class="ops-summary-pill"></span>
+                      <button id="ops-docker-images-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                    </div>
+                    <div class="ops-table-head docker-img-cols">
+                      <span data-i18n="ops.colImageRepo">仓库</span><span data-i18n="ops.colImageTag">标签</span><span>ID</span><span data-i18n="ops.colImageSize">大小</span><span data-i18n="ops.colImageCreated">创建时间</span><span data-i18n="common.action">操作</span>
+                    </div>
+                    <div id="ops-docker-images-list" class="ops-table-list"></div>
+                  </div>
+                  <div id="ops-docker-compose-view" class="docker-subpanel hidden">
+                    <div class="ops-filterbar">
+                      <input id="ops-docker-compose-search" type="search" data-i18n-placeholder="ops.composeSearch" placeholder="搜索 Compose 项目名称或配置文件路径…" />
+                      <span id="ops-docker-compose-summary" class="ops-summary-pill"></span>
+                      <button id="ops-docker-compose-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                    </div>
+                    <div class="ops-table-head docker-compose-cols">
+                      <span data-i18n="ops.colComposeProject">项目名</span><span data-i18n="common.status">状态</span><span data-i18n="ops.colComposeConfig">配置文件</span><span data-i18n="common.action">操作</span>
+                    </div>
+                    <div id="ops-docker-compose-list" class="ops-table-list"></div>
+                  </div>
                 </div>
                 <div id="ops-forwards-panel" class="ops-panel hidden">
                   <form id="fwd-form" class="fwd-form">
@@ -312,7 +362,7 @@ export function mountShell(): void {
         <span id="global-status" data-i18n="common.ready">就绪</span>
         <div class="statusbar-right">
           <button id="transfer-status-pill" type="button" class="transfer-status-pill" data-i18n="transfers.pillIdle">传输队列</button>
-          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.3</button>
+          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.4</button>
           <span>RufeShell</span>
         </div>
       </footer>
@@ -719,7 +769,23 @@ export function mountShell(): void {
             <span class="eyebrow">RUNTIME LOGS</span>
             <h2 id="ops-log-title" data-i18n="opsLog.title">日志详情</h2>
           </div>
-          <button type="button" class="icon-button close-dialog" data-i18n-aria="common.close" aria-label="关闭">${icon("x")}</button>
+          <div class="ops-log-tools">
+            <label class="check-pill compact-check">
+              <input id="ops-log-auto" type="checkbox" />
+              <span data-i18n="opsLog.autoRefresh">自动刷新 (2s)</span>
+            </label>
+            <button id="ops-log-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+            <button id="ops-log-export" type="button" class="subtle">${icon("save")}<span data-i18n="opsLog.export">导出日志</span></button>
+            <button type="button" class="icon-button close-dialog" data-i18n-aria="common.close" aria-label="关闭">${icon("x")}</button>
+          </div>
+        </div>
+        <div class="ops-log-filterbar">
+          <input id="ops-log-filter" type="search" data-i18n-placeholder="opsLog.filterPlaceholder" placeholder="过滤关键词或高亮排查（如 error / warn）…" spellcheck="false" />
+          <label class="check-pill compact-check">
+            <input id="ops-log-only-matches" type="checkbox" />
+            <span data-i18n="opsLog.onlyMatches">仅看匹配行</span>
+          </label>
+          <span id="ops-log-match-count" class="ops-summary-pill"></span>
         </div>
         <pre id="ops-log-content" class="ops-log-content"></pre>
       </div>
@@ -813,12 +879,12 @@ export function mountShell(): void {
           <div class="updater-version-row">
             <div class="updater-ver-chip">
               <span data-i18n="updater.currentLabel">当前版本</span>
-              <strong id="updater-current-ver">v1.3.3</strong>
+              <strong id="updater-current-ver">v1.3.4</strong>
             </div>
             <span class="updater-ver-arrow">→</span>
             <div class="updater-ver-chip is-latest">
               <span data-i18n="updater.latestLabel">最新版本</span>
-              <strong id="updater-latest-ver">v1.3.3</strong>
+              <strong id="updater-latest-ver">v1.3.4</strong>
             </div>
           </div>
           <div id="updater-status-box" class="updater-status-box is-info"></div>

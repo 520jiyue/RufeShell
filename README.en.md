@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/xterm.js-6.0-111827?style=flat-square" alt="xterm.js" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Version-1.3.3-10B981?style=flat-square" alt="Version 1.3.3" />
+  <img src="https://img.shields.io/badge/Version-1.3.4-10B981?style=flat-square" alt="Version 1.3.4" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -103,7 +103,8 @@ Click any module below to expand full capabilities:
 - **Native SSH Interactive Terminal**: Multi-tabbed `russh` client supporting password, OpenSSH private keys, and encrypted key passphrases (optionally saved in Credential Manager or prompted on connect), plus automatic terminal resize sync and keepalive.
 - **Host Key Verification**: Displays the server's SHA-256 public key fingerprint on first connect (`Trust Once` or `Trust & Save`) and blocks connections if a saved key changes.
 - **Auto Reconnect**: Preserves terminal scrollback on network drops and retries based on configurable timeout and max-attempt limits, plus one-click manual reconnect.
-- **Unified Local Terminals**: Launch native Windows ConPTY tabs for **PowerShell** (`pwsh.exe` / `powershell.exe`), **CMD**, and **WSL** alongside SSH sessions.
+- **Unified Local Terminals**: Launch native Windows ConPTY tabs for **PowerShell** (`pwsh.exe` / `powershell.exe`), **CMD**, and **WSL** (opens Linux home `~` cleanly with distro switcher) alongside SSH sessions.
+- **GPU WebGL Rendering & Contrast Guard**: Powered by `@xterm/addon-webgl`, micro-batched PTY output coalescing, automatic `minimumContrastRatio` enforcement, and synced PTY resize for smooth high-throughput logs and crisp colors.
 - **Flexible Privilege & UAC Control**:
   - **Built-in Elevated Tabs**: Run individual local terminal tabs as Administrator inside RufeShell via a hidden UAC ConPTY bridge (`Ask` / `Standard` / `Admin` modes, synced across the sidebar toggle, prompt dialog, and Settings).
   - **App-wide Admin Mode**: Relaunch the entire RufeShell workbench as Administrator via Windows UAC so all built-in local tabs inherit elevated tokens cleanly.
@@ -134,18 +135,21 @@ Click any module below to expand full capabilities:
 </details>
 
 <details>
-<summary><strong>4. Host Telemetry & Operations</strong> — Real-time metrics, threshold alerts, processes / Systemd / Docker & port forwarding</summary>
+<summary><strong>4. Host Telemetry & Operations</strong> — Real-time metrics, port lookup, processes / Systemd / Docker (SSH & WSL) & forwarding</summary>
 
-- **Customizable Telemetry Sidebar**: Dedicated polling channel displaying CPU trends, memory, swap, network throughput, disk usage, top processes, and mounts with configurable intervals, collapsible cards, visibility toggles, and warning thresholds.
+- **Customizable Telemetry Sidebar (SSH & WSL)**: Dedicated polling channel displaying CPU trends, memory, swap, network throughput, disk usage, top processes, and mounts with configurable intervals, collapsible cards, warning thresholds, and automatic pause when tabs/window are hidden.
 - **Resource History & Alert Rules**: Extended resource trend charts, peak tracking, and threshold alerts with cooldown timers.
-- **Process & Service Management**: Search, sort, inspect, and terminate remote processes with confirmation; browse, inspect logs, and control `systemd` units.
-- **Docker Panel**: Inspect container status, CPU/memory usage, port mappings, container logs, and start/stop/restart actions.
+- **Listening Ports & Process Management (Windows / WSL / SSH)**: Inspect active TCP/UDP listening ports, PIDs, and owning processes right inside PowerShell / CMD / WSL / SSH tabs and kill blocking processes in one click; browse, inspect logs, and control `systemd` units on Linux & WSL.
+- **Full Docker & Compose Panel (SSH & WSL)**: Includes an interactive **WSL Distro** selector and **Containers / Images / Compose** sub-views:
+  - Containers: Live CPU/memory stats, port bindings, start/stop/restart/remove controls, and **one-click interactive container shell** tabs (`docker exec -it`);
+  - Images & Compose: Search and remove unused images (`docker rmi`), and inspect logs or run `start / restart / stop / down` on Compose projects.
+- **Interactive Log Viewer**: Container, Compose, and Systemd logs support manual refresh, **2s auto-refresh**, **live keyword filtering/highlighting**, and `.log` export.
 - **SSH Port Forwarding**: Visual management and toggling for Local (`-L`), Remote (`-R`), and Dynamic SOCKS5 (`-D`) forwarding rules.
 
 </details>
 
 <details>
-<summary><strong>5. Themes & Internationalization</strong> — 7 synchronized light/dark themes & live Chinese / English UI switching</summary>
+<summary><strong>5. Themes & Internationalization</strong> — 7 synchronized 16-color light/dark themes & live Chinese / English UI switching</summary>
 
 - **7 Synchronized Themes** (UI + terminal):
   - Dark: `Obsidian Emerald` (default), `Tokyo Night`, `Dracula`, `GitHub Dark`

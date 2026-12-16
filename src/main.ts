@@ -16,13 +16,14 @@ import { initMetricsPanel, setMetricsCustomizeHandler } from "./ui/metrics.ts";
 import { initFilesPanel, loadDirectory, setDualPaneOpenHandler, toggleFilesPanel } from "./ui/files.ts";
 import { initTransfersUI, setTransferCompleteCallback } from "./ui/transfers.ts";
 import { initDualFilesUI } from "./ui/dualFiles.ts";
-import { initOpsUI } from "./ui/ops.ts";
+import { initOpsUI, setDockerExecHandler } from "./ui/ops.ts";
 import {
   activateSessionByIndex,
   createSession,
   cycleSessionTab,
   disconnectSession,
   initSessions,
+  openDockerExecSession,
   setSessionMode,
 } from "./ui/sessions.ts";
 import {
@@ -228,6 +229,7 @@ setHistorySendHandler(sendCommandToSession);
 setSnippetSendHandler(sendCommandToSession);
 setMetricsCustomizeHandler(openMetricsSettingsDialog);
 setDualPaneOpenHandler(() => setSessionMode("dual"));
+setDockerExecHandler((parent, cid, name) => void openDockerExecSession(parent, cid, name));
 setTransferCompleteCallback(sessionId => {
   const session = state.sessions.get(sessionId);
   if (session && session.kind === "ssh") {

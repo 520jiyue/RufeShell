@@ -8,12 +8,15 @@ import type {
   ConflictPolicy,
   Connection,
   ConnectionDraft,
+  DockerComposeProject,
   DockerContainer,
+  DockerImage,
   ElevationStatus,
   FileDiffEntry,
   ForwardRuleDraft,
   ForwardRuleInfo,
   HostKey,
+  ListeningPort,
   LocalEntry,
   LocalShellKind,
   ProcessDetail,
@@ -181,25 +184,103 @@ export const api = {
   removeForward: (id: string) => invoke<void>("remove_forward", { id }),
 
   // Host Ops
-  listProcessesDetailed: (sessionId: string) =>
-    invoke<ProcessDetail[]>("list_processes_detailed", { sessionId }),
-  killProcess: (sessionId: string, pid: number, force: boolean) =>
-    invoke<void>("kill_process", { sessionId, pid, force }),
-  listSystemdServices: (sessionId: string) =>
-    invoke<SystemdUnit[]>("list_systemd_services", { sessionId }),
-  controlSystemdService: (sessionId: string, unit: string, action: string) =>
-    invoke<void>("control_systemd_service", { sessionId, unit, action }),
-  readSystemdLogs: (sessionId: string, unit: string, lines = 120) =>
-    invoke<string>("read_systemd_logs", { sessionId, unit, lines }),
-  listDockerContainers: (sessionId: string) =>
-    invoke<DockerContainer[]>("list_docker_containers", { sessionId }),
-  controlDockerContainer: (sessionId: string, containerId: string, action: string) =>
-    invoke<void>("control_docker_container", { sessionId, containerId, action }),
-  readDockerLogs: (sessionId: string, containerId: string, tail = 150) =>
-    invoke<string>("read_docker_logs", { sessionId, containerId, tail }),
+  listWslDistros: () => invoke<string[]>("list_wsl_distros"),
+  listProcessesDetailed: (sessionId: string, distro?: string | null) =>
+    invoke<ProcessDetail[]>("list_processes_detailed", { sessionId, distro: distro || null }),
+  killProcess: (sessionId: string, pid: number, force: boolean, distro?: string | null) =>
+    invoke<void>("kill_process", { sessionId, pid, force, distro: distro || null }),
+  listSystemdServices: (sessionId: string, distro?: string | null) =>
+    invoke<SystemdUnit[]>("list_systemd_services", { sessionId, distro: distro || null }),
+  controlSystemdService: (
+    sessionId: string,
+    unit: string,
+    action: string,
+    distro?: string | null,
+  ) =>
+    invoke<void>("control_systemd_service", {
+      sessionId,
+      unit,
+      action,
+      distro: distro || null,
+    }),
+  readSystemdLogs: (sessionId: string, unit: string, lines = 120, distro?: string | null) =>
+    invoke<string>("read_systemd_logs", { sessionId, unit, lines, distro: distro || null }),
+  listDockerContainers: (sessionId: string, distro?: string | null) =>
+    invoke<DockerContainer[]>("list_docker_containers", { sessionId, distro: distro || null }),
+  controlDockerContainer: (
+    sessionId: string,
+    containerId: string,
+    action: string,
+    distro?: string | null,
+  ) =>
+    invoke<void>("control_docker_container", {
+      sessionId,
+      containerId,
+      action,
+      distro: distro || null,
+    }),
+  readDockerLogs: (
+    sessionId: string,
+    containerId: string,
+    tail = 150,
+    distro?: string | null,
+  ) =>
+    invoke<string>("read_docker_logs", {
+      sessionId,
+      containerId,
+      tail,
+      distro: distro || null,
+    }),
+  openDockerExec: (sessionId: string, containerId: string, distro?: string | null) =>
+    invoke<string>("open_docker_exec", { sessionId, containerId, distro: distro || null }),
+  listDockerImages: (sessionId: string, distro?: string | null) =>
+    invoke<DockerImage[]>("list_docker_images", { sessionId, distro: distro || null }),
+  removeDockerImage: (
+    sessionId: string,
+    imageId: string,
+    force = false,
+    distro?: string | null,
+  ) =>
+    invoke<void>("remove_docker_image", {
+      sessionId,
+      imageId,
+      force,
+      distro: distro || null,
+    }),
+  listDockerComposeProjects: (sessionId: string, distro?: string | null) =>
+    invoke<DockerComposeProject[]>("list_docker_compose_projects", {
+      sessionId,
+      distro: distro || null,
+    }),
+  controlDockerCompose: (
+    sessionId: string,
+    project: string,
+    action: string,
+    distro?: string | null,
+  ) =>
+    invoke<void>("control_docker_compose", {
+      sessionId,
+      project,
+      action,
+      distro: distro || null,
+    }),
+  readDockerComposeLogs: (
+    sessionId: string,
+    project: string,
+    tail = 200,
+    distro?: string | null,
+  ) =>
+    invoke<string>("read_docker_compose_logs", {
+      sessionId,
+      project,
+      tail,
+      distro: distro || null,
+    }),
+  listListeningPorts: (sessionId: string, distro?: string | null) =>
+    invoke<ListeningPort[]>("list_listening_ports", { sessionId, distro: distro || null }),
 
-  systemMetrics: (sessionId: string) =>
-    invoke<SystemMetrics>("system_metrics", { sessionId }),
+  systemMetrics: (sessionId: string, distro?: string | null) =>
+    invoke<SystemMetrics>("system_metrics", { sessionId, distro: distro || null }),
 };
 
 export const dialogs = {

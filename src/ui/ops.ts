@@ -1,12 +1,23 @@
-import { api, friendlyError } from "../api.ts";
+import { api, dialogs, friendlyError } from "../api.ts";
 import { formatLocaleClock, onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
-import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
+import {
+  getActiveSession,
+  isWslSession,
+  persistWorkbenchState,
+  state,
+  supportsLinuxOps,
+  supportsOps,
+  supportsSftp,
+} from "../state.ts";
 import type {
   AlertRule,
+  DockerComposeProject,
   DockerContainer,
+  DockerImage,
   ForwardKind,
   ForwardRuleInfo,
+  ListeningPort,
   MetricsPoint,
   OpsTab,
   ProcessDetail,
@@ -15,10 +26,60 @@ import type {
 } from "../types.ts";
 import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
 
+let cachedPorts: ListeningPort[] = [];
 let cachedProcesses: ProcessDetail[] = [];
 let cachedServices: SystemdUnit[] = [];
 let cachedDocker: DockerContainer[] = [];
+let cachedDockerImages: DockerImage[] = [];
+let cachedComposeProjects: DockerComposeProject[] = [];
 let cachedForwards: ForwardRuleInfo[] = [];
+let cachedWslDistros: string[] | null = null;
+let activeDockerView: "containers" | "images" | "compose" = "containers";
+let onDockerExec: (parent: Session, containerId: string, containerName: string) => void = () => {};
+let activeLogFetcher: (() => Promise<string>) | null = null;
+let activeLogRawText = "";
+let activeLogFileName = "ops-runtime.log";
+let activeLogTimer: number | undefined;
+let activeLogBusy = false;
+
+export function setDockerExecHandler(
+  handler: (parent: Session, containerId: string, containerName: string) => void,
+): void {
+  onDockerExec = handler;
+}
+
+function renderWslDistroOptions(session: Session): void {
+  const select = $<HTMLSelectElement>("#ops-wsl-distro");
+  const distros = cachedWslDistros ?? [];
+  const current = session.wslDistro ?? "";
+  select.innerHTML = [
+    `<option value="">${escapeHtml(t("ops.wslDistroDefault"))}</option>`,
+    ...distros.map(
+      name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`,
+    ),
+  ].join("");
+  select.value = current && distros.includes(current) ? current : "";
+}
+
+async function syncWslDistroSelector(session: Session): Promise<void> {
+  const wrap = $("#ops-wsl-distro-wrap");
+  if (!isWslSession(session)) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  renderWslDistroOptions(session);
+  if (cachedWslDistros === null) {
+    try {
+      cachedWslDistros = await api.listWslDistros();
+      if (getActiveSession()?.id === session.id && isWslSession(session)) {
+        renderWslDistroOptions(session);
+      }
+    } catch {
+      cachedWslDistros = [];
+    }
+  }
+}
 
 function renderChartSvg(
   values: number[],
@@ -363,13 +424,19 @@ function renderDockerList(): void {
             ${resHtml}
             ${renderDockerPorts(c.ports)}
             <div class="ops-row-actions">
+              ${
+                running
+                  ? `<button type="button" class="primary" data-docker-exec="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" title="${escapeHtml(t("ops.dockerExecTitle"))}">${escapeHtml(t("ops.dockerExec"))}</button>`
+                  : `<button type="button" class="primary" data-docker-act="start" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(t("common.start"))}</button>`
+              }
               <button type="button" class="subtle" data-docker-logs="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(t("common.logs"))}</button>
               ${
                 running
-                  ? `<button type="button" class="subtle" data-docker-act="restart" data-id="${escapeHtml(c.id)}">${escapeHtml(t("common.restart"))}</button>
-                     <button type="button" class="subtle danger-ghost" data-docker-act="stop" data-id="${escapeHtml(c.id)}">${escapeHtml(t("common.stop"))}</button>`
-                  : `<button type="button" class="primary" data-docker-act="start" data-id="${escapeHtml(c.id)}">${escapeHtml(t("common.start"))}</button>`
+                  ? `<button type="button" class="subtle" data-docker-act="restart" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(t("common.restart"))}</button>
+                     <button type="button" class="subtle danger-ghost" data-docker-act="stop" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(t("common.stop"))}</button>`
+                  : ""
               }
+              <button type="button" class="subtle danger-ghost" data-docker-act="${running ? "remove_force" : "remove"}" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(t("common.delete"))}</button>
             </div>
           </div>
         `;
@@ -410,15 +477,137 @@ function renderForwardsList(): void {
       .join("") || `<div class="empty-drawer">${escapeHtml(t("ops.fwdEmpty"))}</div>`;
 }
 
+function renderPortsList(): void {
+  const query = $<HTMLInputElement>("#ops-ports-search").value.trim().toLowerCase();
+  const protoFilter = $<HTMLSelectElement>("#ops-ports-proto").value;
+  const filtered = cachedPorts.filter(item => {
+    if (protoFilter !== "all" && item.protocol !== protoFilter) return false;
+    if (!query) return true;
+    return `${item.protocol} ${item.port} ${item.local_address} ${item.pid ?? ""} ${item.process_name}`
+      .toLowerCase()
+      .includes(query);
+  });
+  $("#ops-ports-summary").textContent = t("ops.portsSummary", { count: filtered.length });
+  $("#ops-ports-list").innerHTML =
+    filtered
+      .map(item => {
+        const canKill = item.pid !== null && item.pid > 4;
+        const procLabel = item.process_name || "—";
+        return `
+          <div class="ops-table-row ports-cols">
+            <span class="state-pill ${item.protocol === "TCP" ? "active" : "inactive"}">${escapeHtml(item.protocol)}</span>
+            <strong class="mono">${item.port}</strong>
+            <span class="mono" title="${escapeHtml(item.local_address)}">${escapeHtml(item.local_address)}</span>
+            <span class="mono">${item.pid ?? "—"}</span>
+            <span class="mono" title="${escapeHtml(procLabel)}">${escapeHtml(procLabel)}</span>
+            <div class="ops-row-actions">
+              ${
+                canKill
+                  ? `<button type="button" class="subtle danger-ghost" data-port-kill="${item.pid}" data-port="${item.port}" data-cmd="${escapeHtml(procLabel)}">${escapeHtml(t("ops.portsKill"))}</button>`
+                  : `<span class="muted">—</span>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join("") || `<div class="empty-drawer">${escapeHtml(t("ops.portsEmpty"))}</div>`;
+}
+
+function renderDockerImagesList(): void {
+  const query = $<HTMLInputElement>("#ops-docker-images-search").value.trim().toLowerCase();
+  const filtered = cachedDockerImages.filter(img => {
+    if (!query) return true;
+    return `${img.repository} ${img.tag} ${img.id}`.toLowerCase().includes(query);
+  });
+  $("#ops-docker-images-summary").textContent = t("ops.dockerImagesSummary", {
+    count: filtered.length,
+  });
+  $("#ops-docker-images-list").innerHTML =
+    filtered
+      .map(img => {
+        const label =
+          img.tag && img.tag !== "<none>" ? `${img.repository}:${img.tag}` : img.id;
+        return `
+          <div class="ops-table-row docker-img-cols">
+            <strong title="${escapeHtml(img.repository)}">${escapeHtml(img.repository)}</strong>
+            <span class="state-pill inactive mono">${escapeHtml(img.tag)}</span>
+            <span class="mono">${escapeHtml(img.id)}</span>
+            <span class="mono">${escapeHtml(img.size)}</span>
+            <span class="muted">${escapeHtml(img.created)}</span>
+            <div class="ops-row-actions">
+              <button type="button" class="subtle danger-ghost" data-img-del="${escapeHtml(img.id)}" data-name="${escapeHtml(label)}">${escapeHtml(t("common.delete"))}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("") || `<div class="empty-drawer">${escapeHtml(t("ops.dockerImagesEmpty"))}</div>`;
+}
+
+function renderComposeProjectsList(): void {
+  const query = $<HTMLInputElement>("#ops-docker-compose-search").value.trim().toLowerCase();
+  const filtered = cachedComposeProjects.filter(project => {
+    if (!query) return true;
+    return `${project.name} ${project.status} ${project.config_files}`
+      .toLowerCase()
+      .includes(query);
+  });
+  $("#ops-docker-compose-summary").textContent = t("ops.composeSummary", {
+    count: filtered.length,
+  });
+  $("#ops-docker-compose-list").innerHTML =
+    filtered
+      .map(project => {
+        const hasRunning = project.status.toLowerCase().includes("running");
+        return `
+          <div class="ops-table-row docker-compose-cols">
+            <strong title="${escapeHtml(project.name)}">${escapeHtml(project.name)}</strong>
+            <span class="state-pill ${hasRunning ? "active" : "inactive"}">${escapeHtml(project.status || "—")}</span>
+            <span class="mono" title="${escapeHtml(project.config_files)}">${escapeHtml(project.config_files || "—")}</span>
+            <div class="ops-row-actions">
+              <button type="button" class="subtle" data-compose-logs="${escapeHtml(project.name)}">${escapeHtml(t("common.logs"))}</button>
+              <button type="button" class="primary" data-compose-act="start" data-project="${escapeHtml(project.name)}">${escapeHtml(t("common.start"))}</button>
+              <button type="button" class="subtle" data-compose-act="restart" data-project="${escapeHtml(project.name)}">${escapeHtml(t("common.restart"))}</button>
+              <button type="button" class="subtle danger-ghost" data-compose-act="stop" data-project="${escapeHtml(project.name)}">${escapeHtml(t("common.stop"))}</button>
+              <button type="button" class="subtle danger-ghost" data-compose-act="down" data-project="${escapeHtml(project.name)}">Down</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("") || `<div class="empty-drawer">${escapeHtml(t("ops.composeEmpty"))}</div>`;
+}
+
 export async function refreshActiveOpsTab(): Promise<void> {
   const session = getActiveSession();
-  if (!session || session.kind !== "ssh") return;
+  if (!session || !supportsOps(session)) return;
+
+  const linuxOps = supportsLinuxOps(session);
+  const hasSftp = supportsSftp(session);
+  document
+    .querySelector<HTMLButtonElement>('[data-ops-tab="trends"]')
+    ?.classList.toggle("hidden", !linuxOps);
+  document
+    .querySelector<HTMLButtonElement>('[data-ops-tab="services"]')
+    ?.classList.toggle("hidden", !linuxOps);
+  document
+    .querySelector<HTMLButtonElement>('[data-ops-tab="docker"]')
+    ?.classList.toggle("hidden", !linuxOps);
+  document
+    .querySelector<HTMLButtonElement>('[data-ops-tab="forwards"]')
+    ?.classList.toggle("hidden", !hasSftp);
+
+  if (!linuxOps && !["ports", "processes"].includes(session.opsTab)) {
+    session.opsTab = "ports";
+  } else if (!hasSftp && session.opsTab === "forwards") {
+    session.opsTab = "docker";
+  }
+
+  void syncWslDistroSelector(session);
 
   const tab = session.opsTab;
   document.querySelectorAll<HTMLButtonElement>("[data-ops-tab]").forEach(btn =>
     btn.classList.toggle("active", btn.dataset.opsTab === tab),
   );
-  ["trends", "processes", "services", "docker", "forwards"].forEach(name =>
+  ["trends", "ports", "processes", "services", "docker", "forwards"].forEach(name =>
     $(`#ops-${name}-panel`).classList.toggle("hidden", name !== tab),
   );
 
@@ -427,17 +616,35 @@ export async function refreshActiveOpsTab(): Promise<void> {
     return;
   }
 
+  const distro = isWslSession(session) ? session.wslDistro : undefined;
   try {
-    if (tab === "processes") {
-      cachedProcesses = await api.listProcessesDetailed(session.id);
+    if (tab === "ports") {
+      cachedPorts = await api.listListeningPorts(session.id, distro);
+      renderPortsList();
+    } else if (tab === "processes") {
+      cachedProcesses = await api.listProcessesDetailed(session.id, distro);
       renderProcessesList();
-    } else if (tab === "services") {
-      cachedServices = await api.listSystemdServices(session.id);
+    } else if (tab === "services" && linuxOps) {
+      cachedServices = await api.listSystemdServices(session.id, distro);
       renderServicesList();
-    } else if (tab === "docker") {
-      cachedDocker = await api.listDockerContainers(session.id);
-      renderDockerList();
-    } else if (tab === "forwards") {
+    } else if (tab === "docker" && linuxOps) {
+      document.querySelectorAll<HTMLButtonElement>("[data-docker-view]").forEach(btn =>
+        btn.classList.toggle("active", btn.dataset.dockerView === activeDockerView),
+      );
+      (["containers", "images", "compose"] as const).forEach(view =>
+        $(`#ops-docker-${view}-view`).classList.toggle("hidden", view !== activeDockerView),
+      );
+      if (activeDockerView === "containers") {
+        cachedDocker = await api.listDockerContainers(session.id, distro);
+        renderDockerList();
+      } else if (activeDockerView === "images") {
+        cachedDockerImages = await api.listDockerImages(session.id, distro);
+        renderDockerImagesList();
+      } else {
+        cachedComposeProjects = await api.listDockerComposeProjects(session.id, distro);
+        renderComposeProjectsList();
+      }
+    } else if (tab === "forwards" && hasSftp) {
       cachedForwards = await api.listForwards(session.id);
       renderForwardsList();
     }
@@ -453,21 +660,172 @@ export function refreshTrendsIfVisible(sessionId: string): void {
   }
 }
 
-function showOpsLogsModal(title: string, content: string): void {
+function stopOpsLogPolling(): void {
+  if (activeLogTimer !== undefined) {
+    window.clearInterval(activeLogTimer);
+    activeLogTimer = undefined;
+  }
+  activeLogBusy = false;
+}
+
+function highlightLineHtml(line: string, queryLower: string): { html: string; hits: number } {
+  if (!queryLower) return { html: escapeHtml(line), hits: 0 };
+  const lower = line.toLowerCase();
+  let cursor = 0;
+  let hits = 0;
+  let html = "";
+  while (true) {
+    const idx = lower.indexOf(queryLower, cursor);
+    if (idx < 0) {
+      html += escapeHtml(line.slice(cursor));
+      break;
+    }
+    html += escapeHtml(line.slice(cursor, idx));
+    html += `<mark class="ops-log-mark">${escapeHtml(line.slice(idx, idx + queryLower.length))}</mark>`;
+    hits += 1;
+    cursor = idx + queryLower.length;
+  }
+  return { html, hits };
+}
+
+function renderOpsLogsContent(): void {
+  const pre = $("#ops-log-content");
+  const countEl = $("#ops-log-match-count");
+  const raw = activeLogRawText;
+  if (!raw.trim()) {
+    pre.textContent = t("opsLog.empty");
+    countEl.textContent = t("opsLog.matchSummary", { lines: 0 });
+    return;
+  }
+  const query = $<HTMLInputElement>("#ops-log-filter").value.trim().toLowerCase();
+  const onlyMatches = $<HTMLInputElement>("#ops-log-only-matches").checked;
+  const allLines = raw.split(/\r?\n/);
+
+  if (!query) {
+    pre.textContent = raw;
+    countEl.textContent = t("opsLog.matchSummary", { lines: allLines.length });
+    return;
+  }
+
+  let totalHits = 0;
+  const rendered: string[] = [];
+  for (const line of allLines) {
+    const { html, hits } = highlightLineHtml(line, query);
+    totalHits += hits;
+    if (!onlyMatches || hits > 0) {
+      rendered.push(html);
+    }
+  }
+  pre.innerHTML = rendered.join("\n") || escapeHtml(t("opsLog.empty"));
+  countEl.textContent = t("opsLog.matchHits", { lines: rendered.length, hits: totalHits });
+}
+
+async function refreshOpsLogsModal(forceScrollBottom = false): Promise<void> {
+  if (!activeLogFetcher || activeLogBusy) return;
+  const dialog = $<HTMLDialogElement>("#ops-log-dialog");
+  if (!dialog.open) return;
+  activeLogBusy = true;
+  try {
+    const pre = $("#ops-log-content");
+    const nearBottom =
+      forceScrollBottom || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 28;
+    activeLogRawText = await activeLogFetcher();
+    renderOpsLogsContent();
+    if (nearBottom) {
+      pre.scrollTop = pre.scrollHeight;
+    }
+  } catch (error) {
+    notify(friendlyError(error), true);
+  } finally {
+    activeLogBusy = false;
+  }
+}
+
+function showOpsLogsModal(
+  title: string,
+  content: string,
+  fetcher: () => Promise<string>,
+  fileName = "ops-runtime.log",
+): void {
+  stopOpsLogPolling();
+  activeLogFetcher = fetcher;
+  activeLogRawText = content;
+  activeLogFileName = fileName.replace(/[^A-Za-z0-9_.-]+/g, "_");
+  $<HTMLInputElement>("#ops-log-auto").checked = false;
+  $<HTMLInputElement>("#ops-log-filter").value = "";
+  $<HTMLInputElement>("#ops-log-only-matches").checked = false;
   $("#ops-log-title").textContent = title;
-  $("#ops-log-content").textContent = content || t("opsLog.empty");
+  renderOpsLogsContent();
+  const pre = $("#ops-log-content");
   $<HTMLDialogElement>("#ops-log-dialog").showModal();
+  pre.scrollTop = pre.scrollHeight;
 }
 
 export function initOpsUI(): void {
+  const logDialog = $<HTMLDialogElement>("#ops-log-dialog");
+  const logAuto = $<HTMLInputElement>("#ops-log-auto");
+  logDialog.addEventListener("close", () => {
+    stopOpsLogPolling();
+    logAuto.checked = false;
+    activeLogFetcher = null;
+    activeLogRawText = "";
+  });
+  $("#ops-log-refresh").addEventListener("click", () => {
+    void refreshOpsLogsModal(true);
+  });
+  $("#ops-log-filter").addEventListener("input", renderOpsLogsContent);
+  $("#ops-log-only-matches").addEventListener("change", renderOpsLogsContent);
+  $("#ops-log-export").addEventListener("click", async () => {
+    if (!activeLogRawText) return;
+    try {
+      const path = await dialogs.pickLogSavePath(activeLogFileName);
+      if (!path) return;
+      await api.saveTextLog(path, activeLogRawText);
+      notify(t("opsLog.exported", { path }));
+    } catch (error) {
+      notify(friendlyError(error), true);
+    }
+  });
+  logAuto.addEventListener("change", () => {
+    stopOpsLogPolling();
+    if (logAuto.checked && logDialog.open && activeLogFetcher) {
+      void refreshOpsLogsModal(false);
+      activeLogTimer = window.setInterval(() => {
+        void refreshOpsLogsModal(false);
+      }, 2000);
+    }
+  });
   onLanguageChange(() => {
     const session = getActiveSession();
-    if (!session || session.mode !== "ops") return;
+    if (!session) return;
+    if (isWslSession(session)) renderWslDistroOptions(session);
+    if (logDialog.open) renderOpsLogsContent();
+    if (session.mode !== "ops") return;
     if (session.opsTab === "trends") renderTrendsView(session);
+    else if (session.opsTab === "ports") renderPortsList();
     else if (session.opsTab === "processes") renderProcessesList();
     else if (session.opsTab === "services") renderServicesList();
-    else if (session.opsTab === "docker") renderDockerList();
-    else if (session.opsTab === "forwards") renderForwardsList();
+    else if (session.opsTab === "docker") {
+      if (activeDockerView === "containers") renderDockerList();
+      else if (activeDockerView === "images") renderDockerImagesList();
+      else renderComposeProjectsList();
+    } else if (session.opsTab === "forwards") renderForwardsList();
+  });
+  $("#ops-wsl-distro").addEventListener("change", () => {
+    const session = getActiveSession();
+    if (!session || !isWslSession(session)) return;
+    const next = $<HTMLSelectElement>("#ops-wsl-distro").value || undefined;
+    session.wslDistro = next;
+    $("#session-address").textContent = next ? `WSL · ${next}` : t("session.localWslAddress");
+    state.cpuHistory.delete(session.id);
+    state.networkHistory.delete(session.id);
+    cachedPorts = [];
+    cachedProcesses = [];
+    cachedServices = [];
+    cachedDocker = [];
+    cachedDockerImages = [];
+    cachedComposeProjects = [];
+    void refreshActiveOpsTab();
   });
   document.querySelectorAll<HTMLButtonElement>("[data-ops-tab]").forEach(btn =>
     btn.addEventListener("click", () => {
@@ -477,6 +835,37 @@ export function initOpsUI(): void {
       void refreshActiveOpsTab();
     }),
   );
+
+  // Listening ports
+  $("#ops-ports-refresh").addEventListener("click", () => void refreshActiveOpsTab());
+  $("#ops-ports-search").addEventListener("input", renderPortsList);
+  $("#ops-ports-proto").addEventListener("change", renderPortsList);
+  $("#ops-ports-list").addEventListener("click", async event => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-port-kill]");
+    const session = getActiveSession();
+    if (!btn || !session) return;
+    const pid = Number(btn.dataset.portKill);
+    const cmd = btn.dataset.cmd ?? "";
+    if (
+      !window.confirm(
+        t("ops.procConfirm", {
+          action: t("ops.procActionKill"),
+          pid,
+          cmd: `${cmd} (:${btn.dataset.port ?? ""})`,
+        }),
+      )
+    ) {
+      return;
+    }
+    try {
+      const distro = isWslSession(session) ? session.wslDistro : undefined;
+      await api.killProcess(session.id, pid, true, distro);
+      notify(t("ops.procSignaled", { pid, kind: t("ops.procSignalKill") }));
+      await refreshActiveOpsTab();
+    } catch (error) {
+      notify(friendlyError(error), true);
+    }
+  });
 
   // Processes
   $("#ops-proc-refresh").addEventListener("click", () => void refreshActiveOpsTab());
@@ -505,7 +894,8 @@ export function initOpsUI(): void {
       return;
     }
     try {
-      await api.killProcess(session.id, pid, force);
+      const distro = isWslSession(session) ? session.wslDistro : undefined;
+      await api.killProcess(session.id, pid, force, distro);
       notify(t("ops.procSignaled", { pid, kind: t(force ? "ops.procSignalKill" : "ops.procSignalTerm") }));
       await refreshActiveOpsTab();
     } catch (error) {
@@ -522,11 +912,13 @@ export function initOpsUI(): void {
     const session = getActiveSession();
     if (!session) return;
     const logsBtn = target.closest<HTMLButtonElement>("[data-svc-logs]");
+    const distro = isWslSession(session) ? session.wslDistro : undefined;
     if (logsBtn) {
       const unit = logsBtn.dataset.svcLogs!;
       try {
-        const text = await api.readSystemdLogs(session.id, unit, 150);
-        showOpsLogsModal(t("ops.svcLogTitle", { unit }), text);
+        const fetcher = () => api.readSystemdLogs(session.id, unit, 150, distro);
+        const text = await fetcher();
+        showOpsLogsModal(t("ops.svcLogTitle", { unit }), text, fetcher, `${unit}.log`);
       } catch (error) {
         notify(friendlyError(error), true);
       }
@@ -540,7 +932,7 @@ export function initOpsUI(): void {
         return;
       }
       try {
-        await api.controlSystemdService(session.id, unit, action);
+        await api.controlSystemdService(session.id, unit, action, distro);
         notify(t("ops.svcActDone", { unit, action }));
         await refreshActiveOpsTab();
       } catch (error) {
@@ -549,7 +941,13 @@ export function initOpsUI(): void {
     }
   });
 
-  // Docker
+  // Docker subtabs & views
+  document.querySelectorAll<HTMLButtonElement>("[data-docker-view]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      activeDockerView = btn.dataset.dockerView as "containers" | "images" | "compose";
+      void refreshActiveOpsTab();
+    }),
+  );
   $("#ops-docker-refresh").addEventListener("click", () => void refreshActiveOpsTab());
   $("#ops-docker-search").addEventListener("input", renderDockerList);
   $("#ops-docker-filter").addEventListener("change", renderDockerList);
@@ -557,13 +955,22 @@ export function initOpsUI(): void {
     const target = event.target as HTMLElement;
     const session = getActiveSession();
     if (!session) return;
+    const execBtn = target.closest<HTMLButtonElement>("[data-docker-exec]");
+    const distro = isWslSession(session) ? session.wslDistro : undefined;
+    if (execBtn) {
+      const cid = execBtn.dataset.dockerExec!;
+      const name = execBtn.dataset.name ?? cid;
+      onDockerExec(session, cid, name);
+      return;
+    }
     const logsBtn = target.closest<HTMLButtonElement>("[data-docker-logs]");
     if (logsBtn) {
       const cid = logsBtn.dataset.dockerLogs!;
       const name = logsBtn.dataset.name!;
       try {
-        const text = await api.readDockerLogs(session.id, cid, 200);
-        showOpsLogsModal(t("ops.dockerLogTitle", { name }), text);
+        const fetcher = () => api.readDockerLogs(session.id, cid, 200, distro);
+        const text = await fetcher();
+        showOpsLogsModal(t("ops.dockerLogTitle", { name }), text, fetcher, `${name}.log`);
       } catch (error) {
         notify(friendlyError(error), true);
       }
@@ -572,13 +979,94 @@ export function initOpsUI(): void {
     const actBtn = target.closest<HTMLButtonElement>("[data-docker-act]");
     if (actBtn) {
       const cid = actBtn.dataset.id!;
+      const name = actBtn.dataset.name ?? cid;
       const action = actBtn.dataset.dockerAct!;
-      if (action !== "start" && !window.confirm(t("ops.dockerConfirm", { action }))) {
+      const confirmText =
+        action === "remove"
+          ? t("ops.dockerDeleteConfirm", { name })
+          : action === "remove_force"
+            ? t("ops.dockerDeleteForceConfirm", { name })
+            : action !== "start"
+              ? t("ops.dockerConfirm", { action })
+              : "";
+      if (confirmText && !window.confirm(confirmText)) {
         return;
       }
       try {
-        await api.controlDockerContainer(session.id, cid, action);
+        await api.controlDockerContainer(session.id, cid, action, distro);
         notify(t("ops.dockerActDone", { action }));
+        await refreshActiveOpsTab();
+      } catch (error) {
+        notify(friendlyError(error), true);
+      }
+    }
+  });
+
+  // Docker images
+  $("#ops-docker-images-refresh").addEventListener("click", () => void refreshActiveOpsTab());
+  $("#ops-docker-images-search").addEventListener("input", renderDockerImagesList);
+  $("#ops-docker-images-list").addEventListener("click", async event => {
+    const delBtn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-img-del]");
+    const session = getActiveSession();
+    if (!delBtn || !session) return;
+    const imageId = delBtn.dataset.imgDel!;
+    const name = delBtn.dataset.name ?? imageId;
+    if (!window.confirm(t("ops.dockerImageDelConfirm", { name }))) return;
+    const distro = isWslSession(session) ? session.wslDistro : undefined;
+    try {
+      await api.removeDockerImage(session.id, imageId, false, distro);
+      notify(t("ops.dockerImageDelDone"));
+      await refreshActiveOpsTab();
+    } catch (error) {
+      if (window.confirm(t("ops.dockerImageDelForceConfirm", { name }))) {
+        try {
+          await api.removeDockerImage(session.id, imageId, true, distro);
+          notify(t("ops.dockerImageDelDone"));
+          await refreshActiveOpsTab();
+        } catch (forceErr) {
+          notify(friendlyError(forceErr), true);
+        }
+      } else {
+        notify(friendlyError(error), true);
+      }
+    }
+  });
+
+  // Docker compose
+  $("#ops-docker-compose-refresh").addEventListener("click", () => void refreshActiveOpsTab());
+  $("#ops-docker-compose-search").addEventListener("input", renderComposeProjectsList);
+  $("#ops-docker-compose-list").addEventListener("click", async event => {
+    const target = event.target as HTMLElement;
+    const session = getActiveSession();
+    if (!session) return;
+    const distro = isWslSession(session) ? session.wslDistro : undefined;
+    const logsBtn = target.closest<HTMLButtonElement>("[data-compose-logs]");
+    if (logsBtn) {
+      const project = logsBtn.dataset.composeLogs!;
+      try {
+        const fetcher = () => api.readDockerComposeLogs(session.id, project, 200, distro);
+        const text = await fetcher();
+        showOpsLogsModal(
+          t("ops.composeLogTitle", { name: project }),
+          text,
+          fetcher,
+          `${project}-compose.log`,
+        );
+      } catch (error) {
+        notify(friendlyError(error), true);
+      }
+      return;
+    }
+    const actBtn = target.closest<HTMLButtonElement>("[data-compose-act]");
+    if (actBtn) {
+      const project = actBtn.dataset.project!;
+      const action = actBtn.dataset.composeAct!;
+      if (action !== "start" && !window.confirm(t("ops.composeConfirm", { project, action }))) {
+        return;
+      }
+      try {
+        await api.controlDockerCompose(session.id, project, action, distro);
+        notify(t("ops.composeActDone", { project, action }));
         await refreshActiveOpsTab();
       } catch (error) {
         notify(friendlyError(error), true);

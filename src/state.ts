@@ -256,3 +256,28 @@ export async function loadWorkbenchState(): Promise<void> {
   applyAppTheme(state.workbench.settings.theme);
   setLanguage(state.workbench.settings.language, true);
 }
+
+export function isWslSession(session?: Session | null): boolean {
+  return Boolean(session && session.kind === "local" && session.localShell === "wsl");
+}
+
+export function supportsLinuxOps(session?: Session | null): boolean {
+  return Boolean(session && !session.isDockerExec && (session.kind === "ssh" || isWslSession(session)));
+}
+
+export function supportsWindowsOps(session?: Session | null): boolean {
+  return Boolean(
+    session &&
+      !session.isDockerExec &&
+      session.kind === "local" &&
+      (session.localShell === "power_shell" || session.localShell === "cmd"),
+  );
+}
+
+export function supportsOps(session?: Session | null): boolean {
+  return supportsLinuxOps(session) || supportsWindowsOps(session);
+}
+
+export function supportsSftp(session?: Session | null): boolean {
+  return Boolean(session && !session.isDockerExec && session.kind === "ssh");
+}
