@@ -12,7 +12,10 @@ use std::{
 use russh_sftp::protocol::OpenFlags;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::{Semaphore, SemaphorePermit},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -24,6 +27,7 @@ use crate::{
 
 const CHUNK_SIZE: usize = 64 * 1024;
 const PART_SUFFIX: &str = ".fps.part";
+const MAX_CONCURRENT_TRANSFERS: usize = 4;
 
 struct TransferRuntime {
     task: StdMutex<TransferTask>,
@@ -48,14 +52,16 @@ impl TransferRuntime {
         self.task.lock().expect("传输任务锁").clone()
     }
 
-    fn start(&self) -> bool {
+    async fn start<'a>(&self, semaphore: &'a Semaphore) -> Option<SemaphorePermit<'a>> {
+        let permit = semaphore.acquire().await.ok()?;
+        // A queued transfer can be paused, cancelled or requeued while waiting for a slot.
         let mut task = self.task.lock().expect("传输任务锁");
         if task.status != TransferStatus::Queued {
-            return false;
+            return None;
         }
         task.status = TransferStatus::Running;
         task.revision += 1;
-        true
+        Some(permit)
     }
 
     fn requeue(&self) -> bool {
@@ -102,6 +108,7 @@ impl TransferRuntime {
 pub struct TransferManager {
     tasks: StdMutex<HashMap<String, Arc<TransferRuntime>>>,
     order: StdMutex<Vec<String>>,
+    semaphore: Arc<Semaphore>,
 }
 
 impl Default for TransferManager {
@@ -115,6 +122,7 @@ impl TransferManager {
         Self {
             tasks: StdMutex::new(HashMap::new()),
             order: StdMutex::new(Vec::new()),
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSFERS)),
         }
     }
 
@@ -258,7 +266,8 @@ impl TransferManager {
         }
 
         emit_task(&app, &runtime);
-        spawn_transfer_task(run_transfer(app, sessions, runtime));
+        let semaphore = self.semaphore.clone();
+        spawn_transfer_task(run_transfer(app, sessions, runtime, semaphore));
         Ok(task)
     }
 
@@ -397,7 +406,8 @@ impl TransferManager {
         drop(tasks);
         if requeued {
             emit_task(&app, &rt);
-            spawn_transfer_task(run_transfer(app, sessions, rt.clone()));
+            let semaphore = self.semaphore.clone();
+            spawn_transfer_task(run_transfer(app, sessions, rt.clone(), semaphore));
         }
         Ok(rt.snapshot())
     }
@@ -513,10 +523,15 @@ where
     tauri::async_runtime::spawn(future);
 }
 
-async fn run_transfer(app: AppHandle, sessions: Arc<SessionManager>, rt: Arc<TransferRuntime>) {
-    if !rt.start() {
+async fn run_transfer(
+    app: AppHandle,
+    sessions: Arc<SessionManager>,
+    rt: Arc<TransferRuntime>,
+    semaphore: Arc<Semaphore>,
+) {
+    let Some(_permit) = rt.start(&semaphore).await else {
         return;
-    }
+    };
     emit_task(&app, &rt);
 
     let snap = rt.snapshot();
@@ -630,6 +645,7 @@ async fn execute_upload(
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
+    let mut emitted_progress = false;
     let mut buf = vec![0u8; CHUNK_SIZE];
 
     loop {
@@ -650,19 +666,22 @@ async fn execute_upload(
         remote_file.write_all(&buf[..n]).await?;
         transferred += n as u64;
 
-        if last_emit.elapsed().as_millis() >= 120 {
+        if !emitted_progress || last_emit.elapsed().as_millis() >= 120 {
             update_progress(rt, transferred, total, resume_offset, started);
             emit_task(app, rt);
+            emitted_progress = true;
             last_emit = Instant::now();
         }
     }
+
+    update_progress(rt, transferred, total, resume_offset, started);
+    emit_task(app, rt);
 
     remote_file.close().await?;
 
     if transferred != total {
         return Err(AppError::Io("上传期间源文件大小发生变化".into()));
     }
-    update_progress(rt, transferred, total, resume_offset, started);
 
     if rt.verify_checksum {
         let local_hash = sha256_local_file(&snap.local_path).await?;
@@ -742,6 +761,7 @@ async fn execute_download(
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
+    let mut emitted_progress = false;
     let mut buf = vec![0u8; CHUNK_SIZE];
 
     loop {
@@ -763,12 +783,16 @@ async fn execute_download(
         local_file.write_all(&buf[..n]).await?;
         transferred += n as u64;
 
-        if last_emit.elapsed().as_millis() >= 120 {
+        if !emitted_progress || last_emit.elapsed().as_millis() >= 120 {
             update_progress(rt, transferred, total, resume_offset, started);
             emit_task(app, rt);
+            emitted_progress = true;
             last_emit = Instant::now();
         }
     }
+
+    update_progress(rt, transferred, total, resume_offset, started);
+    emit_task(app, rt);
 
     local_file.flush().await?;
     drop(local_file);
@@ -780,7 +804,6 @@ async fn execute_download(
     {
         return Err(AppError::Sftp("下载字节数与远端文件大小不一致".into()));
     }
-    update_progress(rt, transferred, total, resume_offset, started);
 
     if rt.verify_checksum {
         let local_hash = sha256_local_file(&part_local.to_string_lossy()).await?;
@@ -1038,8 +1061,9 @@ mod tests {
         assert!(check_destination(&tasks, &task).is_ok());
     }
 
-    #[test]
-    fn cancellation_prevents_queued_and_failed_tasks_from_starting() {
+    #[tokio::test]
+    async fn cancellation_prevents_queued_and_failed_tasks_from_starting() {
+        let semaphore = Semaphore::new(1);
         for status in [
             TransferStatus::Queued,
             TransferStatus::Failed,
@@ -1047,14 +1071,15 @@ mod tests {
         ] {
             let rt = runtime(status);
             rt.cancel();
-            assert!(!rt.start());
+            assert!(rt.start(&semaphore).await.is_none());
             assert!(!rt.requeue());
             assert_eq!(rt.snapshot().status, TransferStatus::Cancelled);
         }
     }
 
-    #[test]
-    fn retry_claims_one_worker_and_preserves_the_conflict_choice() {
+    #[tokio::test]
+    async fn retry_claims_one_worker_and_preserves_the_conflict_choice() {
+        let semaphore = Semaphore::new(2);
         let rt = runtime(TransferStatus::Failed);
         assert!(rt.record_checksum(Some(false), "mismatch".into()).is_err());
         assert!(rt.requeue());
@@ -1062,9 +1087,31 @@ mod tests {
         let queued = rt.snapshot();
         assert_eq!(queued.checksum_verified, None);
         assert!(matches!(queued.conflict_policy, ConflictPolicy::Rename));
-        assert!(rt.start());
-        assert!(!rt.start());
+        let _permit = rt.start(&semaphore).await.unwrap();
+        assert!(rt.start(&semaphore).await.is_none());
         assert!(rt.snapshot().revision > queued.revision);
+    }
+
+    #[tokio::test]
+    async fn cancelled_waiter_releases_its_slot_without_starting() {
+        let manager = TransferManager::new();
+        let slots = &manager.semaphore;
+        let busy = slots
+            .acquire_many(MAX_CONCURRENT_TRANSFERS as u32)
+            .await
+            .unwrap();
+        let rt = runtime(TransferStatus::Queued);
+        let mut waiting = std::pin::pin!(rt.start(slots));
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("transfer started while all slots were busy"),
+            _ = tokio::task::yield_now() => {}
+        }
+        rt.cancel();
+        drop(busy);
+        assert!(waiting.await.is_none());
+        assert_eq!(rt.snapshot().status, TransferStatus::Cancelled);
+        assert_eq!(slots.available_permits(), MAX_CONCURRENT_TRANSFERS);
     }
 
     #[test]

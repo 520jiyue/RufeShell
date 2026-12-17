@@ -230,6 +230,7 @@ setSnippetSendHandler(sendCommandToSession);
 setMetricsCustomizeHandler(openMetricsSettingsDialog);
 setDualPaneOpenHandler(() => setSessionMode("dual"));
 setDockerExecHandler((parent, cid, name) => void openDockerExecSession(parent, cid, name));
+const refreshDirTimers = new Map<string, number>();
 let dualRefreshTimer: number | undefined;
 setTransferCompleteCallback((sessionId, direction) => {
   const session = state.sessions.get(sessionId);
@@ -238,10 +239,20 @@ setTransferCompleteCallback((sessionId, direction) => {
     window.clearTimeout(dualRefreshTimer);
     dualRefreshTimer = window.setTimeout(() => {
       if (state.activeId === sessionId && session.mode === "dual") void refreshDualPane(true);
-    }, 150);
-  } else if (direction === "upload") {
-    void loadDirectory(sessionId, session.path);
+    }, 350);
   }
+  if (direction !== "upload") return;
+  const prev = refreshDirTimers.get(sessionId);
+  if (prev !== undefined) window.clearTimeout(prev);
+  refreshDirTimers.set(
+    sessionId,
+    window.setTimeout(() => {
+      refreshDirTimers.delete(sessionId);
+      if (state.sessions.get(sessionId) === session && session.mode !== "dual") {
+        void loadDirectory(sessionId, session.path);
+      }
+    }, 350),
+  );
 });
 
 initConnections();
