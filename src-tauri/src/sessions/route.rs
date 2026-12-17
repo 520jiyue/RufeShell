@@ -145,6 +145,7 @@ impl ConnectionAttempt {
 
 struct Step<'a> {
     hop: &'a RouteHop,
+    agent: Option<super::agent::Permission>,
     index: usize,
     total: usize,
     limit: Duration,
@@ -200,6 +201,7 @@ impl Step<'_> {
     {
         let (verify, presented) = oneshot::channel();
         let handler = ClientHandler {
+            agent: self.agent.clone(),
             pinned: None,
             verify: Some(verify),
             forwarded,
@@ -407,6 +409,7 @@ pub(super) async fn open(
     limit: Duration,
     attempt: Option<&ConnectionAttempt>,
     forwarded: ForwardedRegistry,
+    mut agent: Option<super::agent::Permission>,
 ) -> Result<(ClientHandle, Vec<ClientHandle>), AppError> {
     let total = route.len();
     let upstream_proxy = route.last().and_then(|hop| hop.proxy.clone());
@@ -423,6 +426,11 @@ pub(super) async fn open(
     let mut parents: Vec<ClientHandle> = Vec::new();
     for (index, hop) in route.into_iter().enumerate() {
         let step = Step {
+            agent: if index + 1 == total {
+                agent.take()
+            } else {
+                None
+            },
             hop: &hop,
             index,
             total,

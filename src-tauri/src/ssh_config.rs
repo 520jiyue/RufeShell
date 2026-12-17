@@ -500,6 +500,49 @@ Host *
     }
 
     #[test]
+    fn selected_keys_routes_duplicates_and_agent_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        fs::write(&file, "Host entry\n User ops\nHost relay\n User ops\n ProxyJump entry\nHost app\n User deploy\n IdentityFile one\n IdentityFile two\n ProxyJump relay\n ForwardAgent yes\n HostKeyAlias production").unwrap();
+        let entries = parse(&file).unwrap();
+        let select = |entry: &SshConfigEntry| Selection {
+            entry: entry.clone(),
+            name: entry.alias.clone(),
+            identity: entry.identity_files.last().cloned(),
+            forward_agent: false,
+        };
+        assert!(prepare_import(entries.clone(), vec![select(&entries[2])], &[]).is_err());
+        let mut wb = crate::domain::WorkbenchState::default();
+        let (bundle, skipped) =
+            prepare_import(entries.clone(), entries.iter().map(select).collect(), &[]).unwrap();
+        assert!(skipped.is_empty());
+        let profiles = crate::unpack_connections(bundle, &[], &mut wb).unwrap();
+        let app = &profiles[2];
+        assert_eq!(app.private_key_path.as_deref(), Some("two"));
+        assert!(!wb.connection_meta[&app.id].agent_forward);
+        assert_eq!(
+            crate::route_profiles(&app.id, &profiles, &wb)
+                .unwrap()
+                .len(),
+            3
+        );
+        let (bundle, skipped) = prepare_import(
+            entries.clone(),
+            entries.iter().map(select).collect(),
+            &profiles,
+        )
+        .unwrap();
+        assert_eq!(skipped.len(), 3);
+        assert!(crate::unpack_connections(bundle, &profiles, &mut wb)
+            .unwrap()
+            .is_empty());
+        let mut choices: Vec<_> = entries.iter().map(select).collect();
+        choices[2].forward_agent = true;
+        let (bundle, _) = prepare_import(entries, choices, &[]).unwrap();
+        assert!(bundle.connections[2].meta.agent_forward);
+    }
+
+    #[test]
     fn external_commands_are_never_evaluated() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config");

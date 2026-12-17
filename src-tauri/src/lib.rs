@@ -25,7 +25,7 @@ use forwarding::ForwardManager;
 pub use host_keys::HostKeyStore;
 use local_pty::LocalPtyManager;
 pub use sessions::{discover_host_key as discover_remote_host_key, host_key_fingerprint, SessionEvent, SessionManager};
-use sessions::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop, RouteProxy};
+use sessions::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop};
 use store::{Store, WorkbenchStore};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -289,6 +289,7 @@ fn duplicate_connection(
 #[tauri::command]
 fn delete_connection(id: String, state: State<'_, AppState>) -> Result<(), AppError> {
     state.store.delete(&id)?;
+    state.sessions.revoke_agent(&id);
     let mut wb = state.workbench.load()?;
     if wb.connection_meta.remove(&id).is_some() {
         state.workbench.save(wb)?;
@@ -443,7 +444,15 @@ fn save_workbench_state(
     workbench_state: WorkbenchState,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    state.workbench.save(workbench_state)
+    let previous = state.workbench.load()?;
+    let revoked: Vec<_> = previous.connection_meta.iter().filter(|(id, meta)| {
+        meta.agent_forward && !workbench_state.connection_meta.get(*id).is_some_and(|m| m.agent_forward)
+    }).map(|(id, _)| id).collect();
+    state.workbench.save(workbench_state)?;
+    for id in revoked {
+        state.sessions.revoke_agent(id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -483,6 +492,7 @@ mod connection_bundle_tests {
             .collect();
         let legacy: domain::ConnectionMeta = serde_json::from_str(r#"{"favorite":true}"#).unwrap();
         assert!(legacy.jump_profile_ids.is_empty() && legacy.host_key_alias.is_none());
+        assert!(!legacy.agent_forward && legacy.proxy.is_none());
         wb.connection_meta.insert("host0".into(), legacy);
         assert_eq!(route_profiles("host0", &profiles, &wb).unwrap().len(), 1);
         for pair in profiles.windows(2) {
@@ -618,24 +628,6 @@ fn saved_route(
     state: &AppState,
 ) -> Result<Vec<RouteHop>, AppError> {
     let profiles = route_profiles(profile_id, &state.store.list()?, wb)?;
-    let proxy = wb
-        .connection_meta
-        .get(profile_id)
-        .and_then(|meta| meta.proxy.clone())
-        .map(|config| {
-            let credential_id = format!("proxy:{profile_id}");
-            let password = if config.username.is_empty() {
-                None
-            } else {
-                match credentials::get(&credential_id) {
-                    Ok(value) => Some(value),
-                    Err(AppError::PasswordRequired) => None,
-                    Err(error) => return Err(error),
-                }
-            };
-            Ok(RouteProxy { config, password })
-        })
-        .transpose()?;
     let mut route = Vec::with_capacity(profiles.len());
     for profile in profiles {
         let host_key_alias = wb
@@ -663,20 +655,48 @@ fn saved_route(
                 Err(error) => return Err(error),
             }
         };
-        let route_proxy = if profile.id == profile_id {
-            proxy.clone()
-        } else {
-            None
-        };
         route.push(RouteHop {
             profile,
             expected_host_key,
             secret,
             host_key_alias,
-            proxy: route_proxy,
+            proxy: None,
         });
     }
     Ok(route)
+}
+
+fn route_options(
+    profile_id: &str,
+    route: &[RouteHop],
+    wb: &WorkbenchState,
+) -> Result<sessions::RouteOptions, AppError> {
+    let target = wb.connection_meta.get(profile_id);
+    let first = route.first().ok_or(AppError::InvalidRoute)?;
+    let first_meta = wb.connection_meta.get(&first.profile.id);
+    let owner = if target.is_some_and(|m| m.proxy.is_some()) {
+        (profile_id, target)
+    } else {
+        (first.profile.id.as_str(), first_meta)
+    };
+    let proxy = if let Some(config) = owner.1.and_then(|m| m.proxy.as_ref()) {
+        config.validate()?;
+        let password = if config.username.is_empty() {
+            None
+        } else {
+            Some(credentials::get(&format!("proxy:{}", owner.0)).map_err(|err| match err {
+                AppError::PasswordRequired => AppError::Credential("请编辑该连接并补充代理密码".into()),
+                other => other,
+            })?)
+        };
+        Some((config.clone(), password))
+    } else {
+        None
+    };
+    Ok(sessions::RouteOptions {
+        proxy,
+        agent_forward: target.is_some_and(|m| m.agent_forward),
+    })
 }
 
 #[tauri::command]
@@ -697,6 +717,7 @@ async fn connect_saved(
         })
         .unwrap_or(wb.settings.connect_timeout_secs);
     let route = saved_route(&profile_id, &wb, &state)?;
+    let options = route_options(&profile_id, &route, &wb)?;
     let attempt = Arc::new(ConnectionAttempt::new(challenges, state.host_keys.clone()));
     {
         let mut attempts = state.attempts.lock().expect("认证锁不可用");
@@ -707,7 +728,7 @@ async fn connect_saved(
     }
     let result = state
         .sessions
-        .connect_route(route, timeout, Some(&attempt))
+        .connect_with_options(route, timeout, Some(&attempt), options)
         .await;
     state
         .attempts

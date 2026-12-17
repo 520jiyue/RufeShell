@@ -747,6 +747,59 @@ fn answer(
 }
 
 #[tokio::test]
+async fn upstream_proxy_tunnels_the_first_jump_and_background_channels() {
+    use finalpowershell_lib::{proxy::{ProxyConfig, ProxyKind}, sessions::RouteOptions};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (port, key, gateway) = spawn_local_server().await;
+    let (inner_port, inner_key, target) = spawn_local_server().await;
+    let manager = SessionManager::new();
+    for kind in [ProxyKind::Http, ProxyKind::Socks5] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ProxyConfig {
+            kind: kind.clone(), host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(), username: String::new(),
+        };
+        let relay = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            match kind {
+                ProxyKind::Http => {
+                    let mut header = Vec::new();
+                    while !header.ends_with(b"\r\n\r\n") {
+                        header.push(stream.read_u8().await.unwrap());
+                    }
+                    assert!(header.starts_with(format!("CONNECT gateway.invalid:{port} ").as_bytes()));
+                    stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                }
+                ProxyKind::Socks5 => {
+                    let mut greeting = [0;3];
+                    stream.read_exact(&mut greeting).await.unwrap();
+                    assert_eq!(greeting, [5,1,0]);
+                    stream.write_all(&[5,0]).await.unwrap();
+                    let mut request = [0;20];
+                    stream.read_exact(&mut request).await.unwrap();
+                    assert_eq!(&request[..5], &[5,1,0,3,15]);
+                    assert_eq!(&request[5..], b"gateway.invalid");
+                    assert_eq!(stream.read_u16().await.unwrap(),port);
+                    stream.write_all(&[5,0,0,1,127,0,0,1,0,22]).await.unwrap();
+                }
+            }
+            let mut remote = tokio::net::TcpStream::connect(("127.0.0.1",port)).await.unwrap();
+            let _ = copy_bidirectional(&mut stream, &mut remote).await;
+        });
+        let route = vec![hop("gw", "gateway.invalid", port, Some(&key)),
+            hop("app", "inside.invalid", inner_port, Some(&inner_key))];
+        let options = RouteOptions {proxy: Some((proxy, None)), ..Default::default()};
+        let id = manager.connect_with_options(route,5,None,options).await.unwrap();
+        assert_eq!(manager.system_metrics(&id).await.unwrap().hostname,"local-test");
+        assert_eq!(manager.list_directory(&id,"/").await.unwrap()[0].name,"docs");
+        manager.disconnect(&id).await.unwrap();
+        timeout(Duration::from_secs(5),relay).await.unwrap().unwrap();
+    }
+    gateway.abort();
+    target.abort();
+}
+
+#[tokio::test]
 async fn proxy_jump_verifies_each_key_over_the_route_and_reuses_channels() {
     let (target_port, target_key, target_task) = spawn_local_server().await;
     let (first_port, first_key, first_task) = spawn_local_server().await;

@@ -43,10 +43,12 @@ pub struct ForwardedTarget {
 
 pub type ForwardedRegistry = Arc<StdMutex<HashMap<(String, u16), ForwardedTarget>>>;
 
+mod agent;
 mod route;
 pub use route::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop, RouteProxy};
 
 pub struct ClientHandler {
+    agent: Option<agent::Permission>,
     pinned: Option<String>,
     verify: Option<oneshot::Sender<(HostKeyInfo, oneshot::Sender<()>)>>,
     forwarded: ForwardedRegistry,
@@ -71,6 +73,16 @@ impl client::Handler for ClientHandler {
         }
         self.pinned = Some(actual);
         Ok(true)
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        agent::accept(self.agent.as_ref(), channel, reply).await;
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -138,6 +150,7 @@ struct Session {
     close_channel_only: bool,
     upstream_handles: Vec<ClientHandle>,
     background: Arc<Mutex<()>>,
+    agent: Option<(String, agent::Grant)>,
 }
 
 impl Session {
@@ -151,6 +164,9 @@ impl Session {
     }
 
     async fn shutdown(&self) {
+        if let Some((_, grant)) = &self.agent {
+            grant.send_replace(None);
+        }
         if !self.close_channel_only {
             let _ = tokio::time::timeout(Duration::from_secs(3), async {
                 self.handle
@@ -169,6 +185,12 @@ impl Session {
             }
         }
     }
+}
+
+#[derive(Default)]
+pub struct RouteOptions {
+    pub proxy: Option<(crate::proxy::ProxyConfig, Option<String>)>,
+    pub agent_forward: bool,
 }
 
 pub struct SessionManager {
@@ -265,7 +287,22 @@ impl SessionManager {
         timeout_secs: u64,
         attempt: Option<&ConnectionAttempt>,
     ) -> Result<String, AppError> {
-        let opening = self.open_terminal(route, timeout_secs, attempt);
+        self.connect_with_options(route, timeout_secs, attempt, RouteOptions::default())
+            .await
+    }
+
+    pub async fn connect_with_options(
+        &self,
+        mut route: Vec<RouteHop>,
+        timeout_secs: u64,
+        attempt: Option<&ConnectionAttempt>,
+        options: RouteOptions,
+    ) -> Result<String, AppError> {
+        if let Some((config, password)) = options.proxy {
+            let target = route.last_mut().ok_or(AppError::InvalidRoute)?;
+            target.proxy = Some(RouteProxy { config, password });
+        }
+        let opening = self.open_terminal(route, timeout_secs, attempt, options.agent_forward);
         if let Some(attempt) = attempt {
             tokio::select! {
                 biased;
@@ -282,19 +319,30 @@ impl SessionManager {
         route: Vec<RouteHop>,
         timeout_secs: u64,
         attempt: Option<&ConnectionAttempt>,
+        agent_forward: bool,
     ) -> Result<String, AppError> {
         let (events, _) = broadcast::channel(512);
         let id = Uuid::new_v4().to_string();
         let forwarded = ForwardedRegistry::default();
         let timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
+        let agent = if agent_forward {
+            let id = route.last().ok_or(AppError::InvalidRoute)?.profile.id.clone();
+            Some((id, tokio::sync::watch::channel(None).0))
+        } else {
+            None
+        };
+        let permission = agent.as_ref().map(|(_, grant)| grant.subscribe());
         let (handle, upstream_handles) =
-            route::open(route, timeout, attempt, forwarded.clone()).await?;
+            route::open(route, timeout, attempt, forwarded.clone(), permission).await?;
         let terminal = tokio::time::timeout(timeout, async {
             let mut terminal = handle.channel_open_session().await?;
             terminal
                 .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
                 .await?;
             wait_for_request(&mut terminal, "终端").await?;
+            if let Some((_, grant)) = &agent {
+                agent::request(&handle, &mut terminal, grant).await?;
+            }
             terminal.request_shell(true).await?;
             wait_for_request(&mut terminal, "Shell").await?;
             Ok::<_, AppError>(terminal)
@@ -313,6 +361,7 @@ impl SessionManager {
             close_channel_only: false,
             upstream_handles,
             background: Arc::default(),
+            agent,
         });
         self.sessions
             .lock()
@@ -410,6 +459,7 @@ impl SessionManager {
             close_channel_only: true,
             upstream_handles: Vec::new(),
             background: parent.background.clone(),
+            agent: None,
         });
         self.sessions
             .lock()
@@ -418,6 +468,16 @@ impl SessionManager {
         emit(&events, &exec_id, SessionStatus::Connected, None);
         self.watch_terminal(exec_id.clone(), reader, events);
         Ok((exec_id, receiver))
+    }
+
+    pub(crate) fn revoke_agent(&self, profile_id: &str) {
+        for session in self.sessions.lock().expect("会话锁不可用").values() {
+            if let Some((owner, grant)) = &session.agent {
+                if owner == profile_id {
+                    grant.send_replace(None);
+                }
+            }
+        }
     }
 
     pub async fn disconnect(&self, id: &str) -> Result<(), AppError> {
@@ -1154,6 +1214,7 @@ pub async fn discover_host_key(host: &str, port: u16) -> Result<HostKeyInfo, App
     let stream = route::first_stream(host, port, timeout).await?;
     let (verify, presented) = oneshot::channel();
     let handler = ClientHandler {
+        agent: None,
         pinned: None,
         verify: Some(verify),
         forwarded: ForwardedRegistry::default(),
