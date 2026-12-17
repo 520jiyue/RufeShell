@@ -3,6 +3,27 @@ import type { FitAddon } from "@xterm/addon-fit";
 
 export type AuthKind = "password" | "private_key";
 
+export type AppErrorCode =
+  | "validation"
+  | "storage"
+  | "credential"
+  | "password_required"
+  | "passphrase_required"
+  | "passphrase_invalid"
+  | "authentication_failed"
+  | "host_key_unknown"
+  | "host_key_confirmation"
+  | "ssh"
+  | "sftp"
+  | "session_not_found"
+  | "io";
+
+export interface AppErrorPayload {
+  code: AppErrorCode;
+  message?: string;
+  detail?: string;
+}
+
 export interface Connection {
   id: string;
   name: string;
@@ -186,6 +207,7 @@ export type ConflictPolicy = "ask" | "overwrite" | "skip" | "rename" | "resume";
 
 export interface TransferTask {
   id: string;
+  revision: number;
   session_id: string;
   direction: TransferDirection;
   local_path: string;
@@ -208,6 +230,7 @@ export interface TransferConflict {
   file_name: string;
   source_size: number;
   target_size: number;
+  target_exists: boolean;
   source_modified_at: number | null;
   target_modified_at: number | null;
   part_bytes: number;
@@ -375,6 +398,7 @@ export interface Session {
   refreshingMetrics: boolean;
   manualClose: boolean;
   reconnectAttempts: number;
+  reconnectGeneration: number;
   reconnectTimer?: number;
   inputBuffer: string;
   recentOutputTail: string;

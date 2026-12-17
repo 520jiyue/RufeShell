@@ -440,7 +440,7 @@ export function mountShell(): void {
         <div id="password-entry" class="password-entry hidden">
           <label id="connection-password-label" for="connection-password" data-i18n="host.loginPwd">登录密码</label>
           <input id="connection-password" type="password" autocomplete="current-password" data-i18n-placeholder="host.loginPwdPlaceholder" placeholder="请输入该服务器的登录密码" />
-          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到 Windows 凭据库，下次自动登录</span></label>
+          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到系统凭据库，下次自动登录</span></label>
         </div>
         <div id="connect-error" class="form-error"></div>
         <div class="dialog-actions">

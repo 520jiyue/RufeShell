@@ -4,6 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n/index.ts";
 import type {
+  AppErrorCode,
+  AppErrorPayload,
   AuthKind,
   ConflictPolicy,
   Connection,
@@ -31,29 +33,100 @@ import type {
   WorkbenchState,
 } from "./types.ts";
 
+const APP_ERROR_CODES = new Set<AppErrorCode>([
+  "validation",
+  "storage",
+  "credential",
+  "password_required",
+  "passphrase_required",
+  "passphrase_invalid",
+  "authentication_failed",
+  "host_key_unknown",
+  "host_key_confirmation",
+  "ssh",
+  "sftp",
+  "session_not_found",
+  "io",
+]);
+
+function isAppErrorCode(value: unknown): value is AppErrorCode {
+  return typeof value === "string" && APP_ERROR_CODES.has(value as AppErrorCode);
+}
+
+export function parseAppError(error: unknown): AppErrorPayload | null {
+  if (error && typeof error === "object" && "code" in error) {
+    const record = error as Record<string, unknown>;
+    if (isAppErrorCode(record.code)) {
+      return {
+        code: record.code,
+        message: typeof record.message === "string" ? record.message : undefined,
+        detail: typeof record.detail === "string" ? record.detail : undefined,
+      };
+    }
+  }
+  if (typeof error === "string" && error.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(error);
+      if (parsed && typeof parsed === "object" && "code" in parsed) {
+        return parseAppError(parsed);
+      }
+    } catch {
+      // Not JSON; fall through to raw string handling
+    }
+  }
+  return null;
+}
+
+export function getErrorCode(error: unknown): AppErrorCode | null {
+  return parseAppError(error)?.code ?? null;
+}
+
 export function friendlyError(error: unknown): string {
-  const message = String(error);
-  if (message.includes("No matching entry found") || message.includes("尚未保存登录密码")) {
-    return "此连接尚未保存登录密码，请输入密码后继续";
+  const parsed = parseAppError(error);
+  if (parsed) {
+    const detail = parsed.detail ?? parsed.message ?? "";
+    switch (parsed.code) {
+      case "password_required":
+        return t("err.passwordRequired");
+      case "passphrase_required":
+        return t("err.passphraseRequired");
+      case "passphrase_invalid":
+        return t("err.passphraseInvalid");
+      case "authentication_failed":
+        return t("err.authFailed");
+      case "host_key_unknown":
+        return t("err.hostKeyUnknown");
+      case "session_not_found":
+        return t("err.sessionNotFound");
+      case "storage":
+        return parsed.detail ? t("err.storage", { detail: parsed.detail }) : detail;
+      case "credential":
+        return parsed.detail ? t("err.credential", { detail: parsed.detail }) : detail;
+      case "ssh":
+        return parsed.detail ? t("err.ssh", { detail: parsed.detail }) : detail;
+      case "sftp":
+        return parsed.detail ? t("err.sftp", { detail: parsed.detail }) : detail;
+      case "io":
+        return parsed.detail ? t("err.io", { detail: parsed.detail }) : detail;
+      case "validation":
+        return detail;
+      case "host_key_confirmation":
+        return t("host.changedTitle");
+    }
   }
-  if (message.includes("此私钥已加密") || message.includes("The key is encrypted")) {
-    return "此私钥已加密，请输入私钥口令后继续";
+  if (error instanceof Error) {
+    return error.message;
   }
-  if (message.includes("私钥口令不正确")) {
-    return "私钥口令不正确，请重新输入";
-  }
-  if (message.includes("认证失败") || message.includes("Authentication")) {
-    return "用户名或密码不正确，请重新输入";
-  }
-  return message;
+  return String(error);
 }
 
 export function isCredentialPromptError(auth: AuthKind, error: unknown): boolean {
-  const message = friendlyError(error);
+  const code = getErrorCode(error);
+  if (!code) return false;
   if (auth === "private_key") {
-    return message.includes("私钥") && message.includes("口令");
+    return code === "passphrase_required" || code === "passphrase_invalid";
   }
-  return message.includes("密码");
+  return code === "password_required" || code === "authentication_failed";
 }
 
 export const api = {

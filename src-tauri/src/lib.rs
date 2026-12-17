@@ -420,19 +420,13 @@ async fn connect(
         .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
         .await?;
     if let (true, Some(secret)) = (save_password, supplied_secret.as_deref()) {
-        credentials::save(&profile_id, secret)?;
+        if let Err(error) = credentials::save(&profile_id, secret) {
+            let _ = state.sessions.disconnect(&session_id).await;
+            return Err(error);
+        }
     }
     let events = state.sessions.subscribe_events(&session_id)?;
-    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
-    app.emit(
-        "session-event",
-        SessionEvent::Status {
-            session_id: session_id.clone(),
-            status: domain::SessionStatus::Connected,
-            message: None,
-        },
-    )
-    .map_err(|error| AppError::Ssh(format!("无法通知连接状态：{error}")))?;
+    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app));
     Ok(session_id)
 }
 
@@ -455,23 +449,14 @@ async fn connect_saved(
     let host_key = state
         .host_keys
         .get(&profile.host, profile.port)
-        .ok_or_else(|| AppError::Validation("首次连接需要确认服务器身份".into()))?;
+        .ok_or(AppError::HostKeyUnknown)?;
     let secret = resolve_saved_secret(&profile_id, &profile.auth)?;
     let session_id = state
         .sessions
         .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
         .await?;
     let events = state.sessions.subscribe_events(&session_id)?;
-    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
-    app.emit(
-        "session-event",
-        SessionEvent::Status {
-            session_id: session_id.clone(),
-            status: domain::SessionStatus::Connected,
-            message: None,
-        },
-    )
-    .map_err(|error| AppError::Ssh(format!("无法通知连接状态：{error}")))?;
+    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app));
     Ok(session_id)
 }
 
@@ -502,6 +487,17 @@ async fn forward_events(
 ) {
     loop {
         match events.recv().await {
+            Ok(
+                event @ SessionEvent::Status {
+                    status: domain::SessionStatus::Closed,
+                    ..
+                },
+            ) => {
+                let _ = app.emit("session-event", event);
+                // The shell may exit before the tab is closed or replaced by a reconnect.
+                let _ = disconnect(session_id, app.state::<AppState>()).await;
+                break;
+            }
             Ok(event) => {
                 let _ = app.emit("session-event", event);
             }
@@ -654,14 +650,19 @@ async fn terminal_resize(
 
 #[tauri::command]
 async fn disconnect(session_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
-    if state.local_pty.contains(&session_id) {
-        return state.local_pty.disconnect(&session_id);
+    let result = if state.local_pty.contains(&session_id) {
+        state.local_pty.disconnect(&session_id)
+    } else {
+        state
+            .forwards
+            .stop_session_forwards(&session_id, &state.sessions)
+            .await;
+        state.sessions.disconnect(&session_id).await
+    };
+    match result {
+        Err(AppError::SessionNotFound) => Ok(()),
+        other => other,
     }
-    state
-        .forwards
-        .stop_session_forwards(&session_id, &state.sessions)
-        .await;
-    state.sessions.disconnect(&session_id).await
 }
 
 #[tauri::command]

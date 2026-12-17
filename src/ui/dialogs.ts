@@ -100,7 +100,8 @@ function requestPassword(error: unknown): boolean {
 
 export async function acceptHost(remember: boolean): Promise<void> {
   const discovered = state.discoveredHost;
-  if (!discovered || state.connecting) return;
+  const dialog = $<HTMLDialogElement>("#connect-dialog");
+  if (!dialog.open || !discovered || state.connecting) return;
 
   state.connecting = true;
   const once = $<HTMLButtonElement>("#accept-once");
@@ -119,11 +120,16 @@ export async function acceptHost(remember: boolean): Promise<void> {
       password: password || null,
       savePassword: $<HTMLInputElement>("#remember-password").checked,
     });
-    $<HTMLDialogElement>("#connect-dialog").close();
+    if (!dialog.open) {
+      await api.disconnect(id);
+      state.pendingOutput.delete(id);
+      return;
+    }
+    dialog.close();
     callbacks.onSessionConnected(id, discovered.profile);
     notify(t("host.connectedNotify"));
   } catch (error) {
-    if (!requestPassword(error)) {
+    if (dialog.open && !requestPassword(error)) {
       $("#connect-error").textContent = friendlyError(error);
     }
   } finally {
@@ -136,15 +142,16 @@ export async function acceptHost(remember: boolean): Promise<void> {
 
 export async function startConnectionWithConfirmation(
   profile: Connection,
-  initialError: string | null,
+  initialError: unknown = null,
 ): Promise<void> {
   if (state.connecting) return;
   state.connecting = true;
 
   const dialog = $<HTMLDialogElement>("#connect-dialog");
+  state.discoveredHost = null;
   dialog.dataset.profile = profile.id;
   $("#connect-target").textContent = `${profile.username}@${profile.host}:${profile.port}`;
-  $("#connect-error").textContent = initialError ?? "";
+  $("#connect-error").textContent = initialError ? friendlyError(initialError) : "";
   $("#host-dialog-title").textContent = t("host.fetchingTitle");
   $("#host-algorithm").textContent = t("host.fetchingValue");
   $("#host-fingerprint").textContent = t("host.fetchingValue");
@@ -159,6 +166,7 @@ export async function startConnectionWithConfirmation(
 
   try {
     const key = await api.discoverHostKey(profile.id);
+    if (!dialog.open) return;
     const known = key.code === "host_key_known";
     state.discoveredHost = { profile, key, known };
 
@@ -183,7 +191,7 @@ export async function startConnectionWithConfirmation(
       state.connecting = false;
       await acceptHost(false);
     } else if (initialError && isCredentialPromptError(profile.auth, initialError)) {
-      revealCredentialPrompt(profile.auth, initialError);
+      revealCredentialPrompt(profile.auth, friendlyError(initialError));
     }
   } catch (error) {
     $("#host-dialog-title").textContent = t("host.failedTitle");
@@ -315,7 +323,7 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
       notify(t(editingConnectionId ? "conn.updatedNotify" : "conn.savedNotify"));
       editingConnectionId = null;
     } catch (error) {
-      $("#form-error").textContent = String(error);
+      $("#form-error").textContent = friendlyError(error);
     } finally {
       submitBtn.disabled = false;
     }

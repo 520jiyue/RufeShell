@@ -479,10 +479,10 @@ export const zhCN = {
   "host.fingerprint": "主机密钥指纹",
   "host.loginPwd": "登录密码",
   "host.loginPwdPlaceholder": "请输入该服务器的登录密码",
-  "host.rememberPwd": "保存到 Windows 凭据库，下次自动登录",
+  "host.rememberPwd": "保存到系统凭据库，下次自动登录",
   "host.keyPassphrase": "私钥口令",
   "host.keyPassphrasePlaceholder": "请输入该私钥的解锁口令",
-  "host.rememberPassphrase": "保存到 Windows 凭据库，下次自动解锁",
+  "host.rememberPassphrase": "保存到系统凭据库，下次自动解锁",
   "host.acceptOnce": "只接受本次",
   "host.connect": "连接",
   "host.connectingBtn": "正在连接…",
@@ -664,6 +664,7 @@ export const zhCN = {
   "transfers.paused": "已暂停",
   "transfers.completed": "已完成",
   "transfers.failed": "失败",
+  "transfers.failure": "传输失败（{name}）：{error}",
   "transfers.cancelled": "已取消",
   "transfers.eta": "剩余：{eta}",
   "transfers.etaSec": "{sec} 秒",
@@ -734,6 +735,19 @@ export const zhCN = {
   "dialog.filterJson": "JSON 配置",
   "dialog.filterLogs": "日志文件",
   "dialog.filterAll": "所有文件",
+
+  // Structured Backend Errors
+  "err.passwordRequired": "此连接尚未保存登录密码，请输入密码后继续",
+  "err.passphraseRequired": "此私钥已加密，请输入私钥口令后继续",
+  "err.passphraseInvalid": "私钥口令不正确，请重新输入",
+  "err.authFailed": "用户名或密码不正确，请重新输入",
+  "err.hostKeyUnknown": "首次连接需要确认服务器身份",
+  "err.sessionNotFound": "会话不存在或已关闭",
+  "err.storage": "本地存储错误：{detail}",
+  "err.credential": "凭据错误：{detail}",
+  "err.ssh": "SSH 错误：{detail}",
+  "err.sftp": "SFTP 错误：{detail}",
+  "err.io": "本地文件错误：{detail}",
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;
