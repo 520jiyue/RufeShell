@@ -5,6 +5,7 @@ import { applyAppTheme, resolveTerminalTheme } from "../themes.ts";
 import type { Session } from "../types.ts";
 import { $, formatBytes, notify } from "../utils.ts";
 import { getDeduplicatedCommands, recordCommandHistory, updateHistoryOutcome } from "./history.ts";
+import { broadcastingCommands, initBroadcastInput, sendSessionInput } from "./broadcast.ts";
 
 interface SearchMatch {
   line: number;
@@ -30,15 +31,19 @@ export async function sendCommandToSession(
 
   const payload = execute ? `${command}\r` : command;
   try {
-    await api.terminalInput(session.id, payload);
+    if (execute && broadcastingCommands(session)) {
+      await sendSessionInput(session, payload, command);
+      return;
+    }
+    await sendSessionInput(session, payload);
     if (execute) {
-      const entry = recordCommandHistory(session, command, "sent", false);
+      const entry = recordCommandHistory(session, command, "sent");
       if (entry) session.lastHistoryEntryId = entry.id;
     } else {
       session.inputBuffer = command;
     }
   } catch (error) {
-    if (execute) recordCommandHistory(session, command, "failed", false);
+    if (execute) recordCommandHistory(session, command, "failed");
     notify(friendlyError(error), true);
   }
 }
@@ -64,8 +69,8 @@ export function trackTerminalInput(session: Session, data: string): void {
 }
 
 export function trackTerminalOutputForHistory(session: Session, chunkText: string): void {
-  if (!session.lastHistoryEntryId) return;
   session.recentOutputTail = (session.recentOutputTail + chunkText).slice(-800);
+  if (!session.lastHistoryEntryId) return;
   if (SHELL_ERROR_PATTERN.test(chunkText)) {
     updateHistoryOutcome(session.lastHistoryEntryId, "error");
     session.lastHistoryEntryId = undefined;
@@ -183,6 +188,7 @@ export function closeTerminalSearch(): void {
 }
 
 export function initTerminalTools(): void {
+  initBroadcastInput();
   const searchInput = $<HTMLInputElement>("#terminal-search-input");
   const searchCase = $<HTMLInputElement>("#terminal-search-case");
 

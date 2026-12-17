@@ -17,7 +17,7 @@ const PASSWORD_PROMPT_PATTERNS: RegExp[] = [
   /passphrase(?:\s+for\b.*)?:\s*$/i,
   /enter\s+pin.*:\s*$/i,
   /\[sudo\]\s*.*:\s*$/i,
-  /(密码|口令)[：:]\s*$/,
+  /(?:密码|口令|验证码|动态码|一次性密码|verification code|passcode|otp|one.time (?:code|password))[：:]?\s*$/i,
 ];
 
 export function isSensitiveCommand(command: string): boolean {
