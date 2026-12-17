@@ -492,6 +492,7 @@ mod connection_bundle_tests {
             .collect();
         let legacy: domain::ConnectionMeta = serde_json::from_str(r#"{"favorite":true}"#).unwrap();
         assert!(legacy.jump_profile_ids.is_empty() && legacy.host_key_alias.is_none());
+        assert!(!legacy.agent_forward && legacy.proxy.is_none());
         wb.connection_meta.insert("host0".into(), legacy);
         assert_eq!(route_profiles("host0", &profiles, &wb).unwrap().len(), 1);
         for pair in profiles.windows(2) {

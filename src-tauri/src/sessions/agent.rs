@@ -8,7 +8,11 @@ use russh::{
     Channel, ChannelOpenFailure,
 };
 use std::time::Duration;
-use tokio::{io::copy_bidirectional, sync::watch, time::timeout};
+use tokio::{
+    io::{copy_bidirectional, AsyncRead, AsyncWrite},
+    sync::watch,
+    time::timeout,
+};
 
 type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 pub(super) type Grant = watch::Sender<Option<AgentSessionBinding>>;
@@ -54,6 +58,18 @@ pub(super) async fn request(
     Ok(())
 }
 
+async fn relay<R, L>(mut remote: R, mut local: L, mut permission: Permission)
+where
+    R: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    L: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::select! {
+        biased;
+        _ = permission.changed() => (),
+        _ = copy_bidirectional(&mut remote, &mut local) => (),
+    }
+}
+
 pub(super) async fn accept(
     permission: Option<&Permission>,
     channel: Channel<client::Msg>,
@@ -83,12 +99,28 @@ pub(super) async fn accept(
             return;
         }
         reply.accept().await;
-        let mut remote = channel.into_stream();
-        let mut local = agent.into_inner();
-        tokio::select! {
-            biased;
-            _ = permission.changed() => (),
-            _ = copy_bidirectional(&mut remote, &mut local) => (),
-        }
+        relay(channel.into_stream(), agent.into_inner(), permission).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::duplex;
+
+    #[tokio::test]
+    async fn revoking_permission_closes_the_forwarded_stream() {
+        let (grant, permission) = watch::channel(None);
+        let (_remote_peer, remote) = duplex(64);
+        let (_agent_peer, local) = duplex(64);
+        let relay_task = tokio::spawn(relay(remote, local, permission));
+
+        grant.send_replace(None);
+
+        timeout(Duration::from_secs(1), relay_task)
+            .await
+            .expect("revocation must close the forwarded stream")
+            .unwrap();
+    }
 }
