@@ -32,6 +32,7 @@ struct TestHandler {
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
     terminal_channels: Arc<Mutex<HashMap<ChannelId, ()>>>,
     interactive_round: u8,
+    terminal_only: bool,
 }
 
 impl russh::server::Handler for TestHandler {
@@ -130,6 +131,10 @@ impl russh::server::Handler for TestHandler {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.terminal_only && !self.channels.lock().await.is_empty() {
+            reply.reject(russh::ChannelOpenFailure::ResourceShortage).await;
+            return Ok(());
+        }
         self.channels.lock().await.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
@@ -918,6 +923,92 @@ async fn cancelling_a_challenge_stops_the_route() {
         )
         .is_err());
     server.abort();
+}
+
+// Each listener accepts exactly one transport. Finishing the handler proves
+// that neither the client nor a direct-tcpip channel kept the parent alive.
+async fn single_transport(terminal_only: bool) -> (u16, String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let public_key = key.public_key().to_openssh().unwrap();
+    let task = tokio::spawn(async move {
+        let config = Arc::new(russh::server::Config {
+            keys: vec![key],
+            ..Default::default()
+        });
+        let (socket, _) = listener.accept().await.unwrap();
+        let handler = TestHandler {
+            terminal_only,
+            ..Default::default()
+        };
+        let session = russh::server::run_stream(config, socket, handler)
+            .await
+            .unwrap();
+        let _ = session.await;
+    });
+    (port, public_key, task)
+}
+
+#[tokio::test]
+async fn jump_transport_closes_after_cancellation_and_channel_quota_failure() {
+    for cancel in [true, false] {
+        let (port, key, parent) = single_transport(false).await;
+        let (target_port, target_key, child) = single_transport(true).await;
+        let jump = hop("jump", "127.0.0.1", port, Some(&key));
+        let mut target = hop("target", "inside.invalid", target_port, Some(&target_key));
+        let manager = SessionManager::new();
+        if cancel {
+            let dir = tempfile::tempdir().unwrap();
+            let (attempt, mut prompts) =
+                challenges(Arc::new(HostKeyStore::open(dir.path().into()).unwrap()));
+            target.profile.auth = AuthKind::KeyboardInteractive;
+            target.profile.username = "interactive".into();
+            let cancel_auth = async {
+                let prompt = prompts.recv().await.unwrap();
+                assert_eq!(prompt["hop"], 2);
+                attempt.cancelled.notify_one();
+            };
+            let (result, ()) = timeout(Duration::from_secs(8), async {
+                tokio::join!(
+                    manager.connect_route(vec![jump, target], 5, Some(&attempt)),
+                    cancel_auth
+                )
+            })
+            .await
+            .unwrap();
+            assert!(matches!(result, Err(AppError::ConnectionCancelled)));
+        } else {
+            let id = manager
+                .connect_route(vec![jump, target], 5, None)
+                .await
+                .unwrap();
+            let mut events = manager.subscribe(&id).unwrap();
+            assert!(manager.system_metrics(&id).await.is_err());
+            assert!(manager.exec_command(&id, "hostname").await.is_err());
+            assert!(manager.sftp_for(&id).await.is_err());
+            manager.input(&id, b"alive".to_vec()).await.unwrap();
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    if let SessionEvent::Output { data, .. } = events.recv().await.unwrap() {
+                        if BASE64.decode(data).unwrap().ends_with(b"echo: alive") {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            manager.disconnect(&id).await.unwrap();
+        }
+        timeout(Duration::from_secs(4), async {
+            parent.await.unwrap();
+            child.await.unwrap();
+        })
+        .await
+        .expect("both server transports must shut down");
+    }
 }
 
 #[test]
