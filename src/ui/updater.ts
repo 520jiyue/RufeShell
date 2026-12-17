@@ -1,6 +1,6 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { api, hasTauriRuntime } from "../api.ts";
+import { api, friendlyError, hasTauriRuntime } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { flushWorkbenchState, state } from "../state.ts";
 import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
@@ -207,7 +207,7 @@ export async function checkForUpdates(silent = false): Promise<void> {
       return;
     }
     phase = "error";
-    lastError = t("updater.checkFailed", { error: String(error) });
+    lastError = t("updater.checkFailed", { error: friendlyError(error) });
     syncUpdateStatusPill();
     renderUpdaterDialog();
   }
@@ -240,7 +240,7 @@ async function downloadPendingUpdate(): Promise<void> {
     renderUpdaterDialog();
   } catch (error) {
     phase = "error";
-    lastError = t("updater.downloadFailed", { error: String(error) });
+    lastError = t("updater.downloadFailed", { error: friendlyError(error) });
     syncUpdateStatusPill();
     renderUpdaterDialog();
   }
@@ -258,7 +258,7 @@ async function installAndRestart(): Promise<void> {
     await relaunch().catch(() => undefined);
   } catch (error) {
     phase = "error";
-    lastError = t("updater.installFailed", { error: String(error) });
+    lastError = t("updater.installFailed", { error: friendlyError(error) });
     syncUpdateStatusPill();
     renderUpdaterDialog();
   }

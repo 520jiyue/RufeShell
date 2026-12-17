@@ -285,7 +285,7 @@ function attachTerminalInteractions(session: Session): void {
   terminal.onData(data => {
     if (session.status !== "connected") return;
     trackTerminalInput(session, data);
-    void api.terminalInput(session.id, data).catch(error => notify(String(error), true));
+    void api.terminalInput(session.id, data).catch(error => notify(friendlyError(error), true));
   });
 
   terminal.onResize(size => {
@@ -699,7 +699,7 @@ export async function disconnectSession(id: string): Promise<void> {
       await api.disconnect(id);
     }
   } catch (error) {
-    notify(String(error), true);
+    notify(friendlyError(error), true);
     return;
   }
 

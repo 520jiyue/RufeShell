@@ -136,7 +136,7 @@ export async function acceptHost(remember: boolean): Promise<void> {
 
 export async function startConnectionWithConfirmation(
   profile: Connection,
-  initialError: string | null,
+  initialError: unknown = null,
 ): Promise<void> {
   if (state.connecting) return;
   state.connecting = true;
@@ -144,7 +144,7 @@ export async function startConnectionWithConfirmation(
   const dialog = $<HTMLDialogElement>("#connect-dialog");
   dialog.dataset.profile = profile.id;
   $("#connect-target").textContent = `${profile.username}@${profile.host}:${profile.port}`;
-  $("#connect-error").textContent = initialError ?? "";
+  $("#connect-error").textContent = initialError ? friendlyError(initialError) : "";
   $("#host-dialog-title").textContent = t("host.fetchingTitle");
   $("#host-algorithm").textContent = t("host.fetchingValue");
   $("#host-fingerprint").textContent = t("host.fetchingValue");
@@ -183,7 +183,7 @@ export async function startConnectionWithConfirmation(
       state.connecting = false;
       await acceptHost(false);
     } else if (initialError && isCredentialPromptError(profile.auth, initialError)) {
-      revealCredentialPrompt(profile.auth, initialError);
+      revealCredentialPrompt(profile.auth, friendlyError(initialError));
     }
   } catch (error) {
     $("#host-dialog-title").textContent = t("host.failedTitle");
@@ -315,7 +315,7 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
       notify(t(editingConnectionId ? "conn.updatedNotify" : "conn.savedNotify"));
       editingConnectionId = null;
     } catch (error) {
-      $("#form-error").textContent = String(error);
+      $("#form-error").textContent = friendlyError(error);
     } finally {
       submitBtn.disabled = false;
     }

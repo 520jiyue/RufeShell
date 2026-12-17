@@ -3,6 +3,27 @@ import type { FitAddon } from "@xterm/addon-fit";
 
 export type AuthKind = "password" | "private_key";
 
+export type AppErrorCode =
+  | "validation"
+  | "storage"
+  | "credential"
+  | "password_required"
+  | "passphrase_required"
+  | "passphrase_invalid"
+  | "authentication_failed"
+  | "host_key_unknown"
+  | "host_key_confirmation"
+  | "ssh"
+  | "sftp"
+  | "session_not_found"
+  | "io";
+
+export interface AppErrorPayload {
+  code: AppErrorCode;
+  message?: string;
+  detail?: string;
+}
+
 export interface Connection {
   id: string;
   name: string;

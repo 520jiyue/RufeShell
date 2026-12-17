@@ -455,7 +455,7 @@ async fn connect_saved(
     let host_key = state
         .host_keys
         .get(&profile.host, profile.port)
-        .ok_or_else(|| AppError::Validation("首次连接需要确认服务器身份".into()))?;
+        .ok_or(AppError::HostKeyUnknown)?;
     let secret = resolve_saved_secret(&profile_id, &profile.auth)?;
     let session_id = state
         .sessions
@@ -853,7 +853,7 @@ async fn inspect_transfer_conflicts(
 }
 
 #[tauri::command]
-fn enqueue_transfer(
+async fn enqueue_transfer(
     session_id: String,
     direction: TransferDirection,
     local_path: String,
@@ -919,7 +919,7 @@ fn pause_transfer(
 }
 
 #[tauri::command]
-fn resume_transfer(
+async fn resume_transfer(
     id: String,
     app: AppHandle,
     state: State<'_, AppState>,

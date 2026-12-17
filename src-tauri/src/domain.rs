@@ -17,6 +17,8 @@ pub enum AppError {
     PassphraseInvalid,
     #[error("用户名或密码不正确，请重新输入")]
     AuthenticationFailed,
+    #[error("首次连接需要确认服务器身份")]
+    HostKeyUnknown,
     #[error("SSH 错误：{0}")]
     Ssh(String),
     #[error("SFTP 错误：{0}")]
@@ -29,6 +31,46 @@ pub enum AppError {
     Io(String),
 }
 
+impl AppError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Validation(_) => "validation",
+            Self::Storage(_) => "storage",
+            Self::Credential(_) => "credential",
+            Self::PasswordRequired => "password_required",
+            Self::PassphraseRequired => "passphrase_required",
+            Self::PassphraseInvalid => "passphrase_invalid",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::HostKeyUnknown => "host_key_unknown",
+            Self::Ssh(_) => "ssh",
+            Self::Sftp(_) => "sftp",
+            Self::SessionNotFound => "session_not_found",
+            Self::HostKeyConfirmation(_) => "host_key_confirmation",
+            Self::Io(_) => "io",
+        }
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Validation(msg)
+            | Self::Storage(msg)
+            | Self::Credential(msg)
+            | Self::Ssh(msg)
+            | Self::Sftp(msg)
+            | Self::Io(msg) => Some(msg.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SerializedAppError<'a> {
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a str>,
+}
+
 impl serde::Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -36,7 +78,12 @@ impl serde::Serialize for AppError {
     {
         match self {
             Self::HostKeyConfirmation(info) => info.serialize(serializer),
-            _ => serializer.serialize_str(&self.to_string()),
+            _ => SerializedAppError {
+                code: self.code(),
+                message: self.to_string(),
+                detail: self.detail(),
+            }
+            .serialize(serializer),
         }
     }
 }
@@ -628,6 +675,24 @@ mod tests {
         assert!(AppError::AuthenticationFailed
             .to_string()
             .contains("重新输入"));
+    }
+
+    #[test]
+    fn app_errors_serialize_with_structured_codes() {
+        let pwd = serde_json::to_value(AppError::PasswordRequired).unwrap();
+        assert_eq!(pwd["code"], "password_required");
+        assert!(pwd["message"].as_str().is_some());
+        assert!(pwd.get("detail").is_none());
+
+        let unknown = serde_json::to_value(AppError::HostKeyUnknown).unwrap();
+        assert_eq!(unknown["code"], "host_key_unknown");
+
+        let passphrase = serde_json::to_value(AppError::PassphraseInvalid).unwrap();
+        assert_eq!(passphrase["code"], "passphrase_invalid");
+
+        let ssh = serde_json::to_value(AppError::Ssh("connection refused".into())).unwrap();
+        assert_eq!(ssh["code"], "ssh");
+        assert_eq!(ssh["detail"], "connection refused");
     }
 
     #[test]

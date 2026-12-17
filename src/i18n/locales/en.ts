@@ -736,4 +736,17 @@ export const en = {
   "dialog.filterJson": "JSON Files",
   "dialog.filterLogs": "Log Files",
   "dialog.filterAll": "All Files",
+
+  // Structured Backend Errors
+  "err.passwordRequired": "No saved password for this connection. Enter the password to continue.",
+  "err.passphraseRequired": "This private key is encrypted. Enter its passphrase to continue.",
+  "err.passphraseInvalid": "Incorrect private key passphrase. Please try again.",
+  "err.authFailed": "Incorrect username or password. Please try again.",
+  "err.hostKeyUnknown": "First-time connection requires host identity confirmation.",
+  "err.sessionNotFound": "Session does not exist or is closed.",
+  "err.storage": "Storage error: {detail}",
+  "err.credential": "Credential error: {detail}",
+  "err.ssh": "SSH error: {detail}",
+  "err.sftp": "SFTP error: {detail}",
+  "err.io": "Local file error: {detail}",
 } as const satisfies TranslationDict;

@@ -200,7 +200,7 @@ impl TransferManager {
         self.order.lock().expect("传输顺序锁").push(id);
 
         emit_task(&app, &runtime);
-        tokio::spawn(run_transfer(app, sessions, runtime));
+        spawn_transfer_task(run_transfer(app, sessions, runtime));
         Ok(task)
     }
 
@@ -322,7 +322,7 @@ impl TransferManager {
                 guard.conflict_policy = ConflictPolicy::Resume;
             }
             emit_task(&app, &rt);
-            tokio::spawn(run_transfer(app, sessions, rt.clone()));
+            spawn_transfer_task(run_transfer(app, sessions, rt.clone()));
         }
         Ok(rt.snapshot())
     }
@@ -403,6 +403,13 @@ async fn ensure_remote_dir(
 
 fn emit_task(app: &AppHandle, rt: &TransferRuntime) {
     let _ = app.emit("transfer-event", rt.snapshot());
+}
+
+fn spawn_transfer_task<F>(future: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tauri::async_runtime::spawn(future);
 }
 
 async fn run_transfer(
@@ -793,5 +800,24 @@ async fn verify_remote_sha256(
             (None, format!("本地 SHA-256: {}…（远端无校验工具）", &local_hash[..10]))
         }
         Err(_) => (None, format!("本地 SHA-256: {}…", &local_hash[..10])),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn spawn_transfer_task_succeeds_outside_tokio_runtime() {
+        assert!(
+            tokio::runtime::Handle::try_current().is_err(),
+            "test must run outside a Tokio runtime to mirror non-Tokio threads"
+        );
+        let (tx, rx) = mpsc::channel();
+        spawn_transfer_task(async move {
+            let _ = tx.send(true);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 }

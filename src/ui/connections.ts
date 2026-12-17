@@ -1,4 +1,10 @@
-import { api, dialogs, friendlyError, isCredentialPromptError } from "../api.ts";
+import {
+  api,
+  dialogs,
+  friendlyError,
+  isCredentialPromptError,
+  isHostKeyUnknownError,
+} from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
@@ -187,7 +193,7 @@ async function startConnection(profile: Connection): Promise<void> {
   const card = document.querySelector<HTMLElement>(`[data-profile="${profile.id}"]`);
   card?.classList.add("connecting-card");
 
-  let fallbackError: string | null = null;
+  let fallbackError: unknown = null;
   let needsConfirmation = false;
 
   try {
@@ -199,10 +205,9 @@ async function startConnection(profile: Connection): Promise<void> {
     notify(t("sidebar.quickConnected"));
     return;
   } catch (error) {
-    const message = friendlyError(error);
     needsConfirmation = true;
-    if (!message.includes("首次连接") && isCredentialPromptError(profile.auth, error)) {
-      fallbackError = message;
+    if (!isHostKeyUnknownError(error) && isCredentialPromptError(profile.auth, error)) {
+      fallbackError = error;
     }
   } finally {
     state.connecting = false;
@@ -450,7 +455,7 @@ export function initConnections(): void {
         renderConnections();
         notify(t("sidebar.delSuccess", { name: profile.name }));
       } catch (error) {
-        notify(String(error), true);
+        notify(friendlyError(error), true);
       }
       return;
     }
