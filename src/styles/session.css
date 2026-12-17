@@ -331,14 +331,8 @@
 }
 
 .broadcast-target span {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  font-size: 13px;
   min-width: 0;
-}
-
-.broadcast-target small {
-  color: var(--text-secondary);
 }
 
 .broadcast-toggle {

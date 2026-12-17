@@ -31,6 +31,7 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
 
   const isEditing = Boolean(profileToEdit);
   const route = profileToEdit && getConnectionMeta(profileToEdit.id);
+  $<HTMLDetailsElement>(".connection-routing").open = Boolean(route?.agent_forward || route?.proxy);
   jumpIds = [...(route?.jump_profile_ids ?? [])];
   $<HTMLInputElement>('[name="host_key_alias"]').value = route?.host_key_alias ?? "";
   $<HTMLDetailsElement>("#ssh-route").open = Boolean(jumpIds.length || route?.host_key_alias);
@@ -179,6 +180,12 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
   callbacks = nextCallbacks;
 
   initSshAuth();
+  const form = $<HTMLFormElement>("#connection-form");
+  form.addEventListener("input", event => {
+    if (event.target instanceof HTMLInputElement && ["host", "port", "username", "host_key_alias"].includes(event.target.name)) {
+      $<HTMLInputElement>('[name="agent_forward"]').checked = false;
+    }
+  });
   $("#jump-add").addEventListener("click", () => {
     const id = $<HTMLSelectElement>("#jump-choice").value;
     if (id && !jumpIds.includes(id) && jumpIds.length < 8) jumpIds.push(id);
@@ -187,6 +194,7 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
   $("#connection-dialog").addEventListener("close", () => {
     $<HTMLInputElement>('[name="password"]').value = "";
     $<HTMLInputElement>('[name="private_key_passphrase"]').value = "";
+    $<HTMLInputElement>('[name="proxy_password"]').value = "";
   });
 
   document.querySelectorAll<HTMLButtonElement>(".close-dialog").forEach(button =>
@@ -207,7 +215,7 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
     }
   });
 
-  $("#connection-form").addEventListener("submit", async event => {
+  form.addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);

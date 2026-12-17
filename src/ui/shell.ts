@@ -423,7 +423,7 @@ export function mountShell(): void {
         </div>
         <details class="connection-routing">
           <summary data-i18n="conn.routing">连接路由与 Agent</summary>
-          <label class="check-pill"><input name="agent_forward" type="checkbox" /><span data-i18n="conn.agentForward">允许远端使用本机 SSH Agent</span></label>
+          <label class="check-pill"><input name="agent_forward" type="checkbox" /><span data-i18n="conn.agentForward">允许此目标请求本机 SSH Agent 签名</span></label>
           <label><span data-i18n="conn.proxy">上游代理</span><select name="proxy_kind"><option value="none" data-i18n="conn.proxyNone">不使用代理</option><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select></label>
           <div id="proxy-fields" class="hidden">
             <div class="form-row"><label class="host-field"><span data-i18n="conn.proxyHost">代理主机</span><input name="proxy_host" /></label><label class="port-field"><span data-i18n="conn.proxyPort">端口</span><input name="proxy_port" type="number" min="1" max="65535" value="8080" /></label></div>

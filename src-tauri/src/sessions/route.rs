@@ -110,6 +110,7 @@ struct Pending {
 }
 
 pub struct ConnectionAttempt {
+    pub(super) agent: Option<(String, super::agent::Grant)>,
     channel: tauri::ipc::Channel<AuthChallenge>,
     pending: Mutex<Option<Pending>>,
     pub cancelled: Notify,
@@ -119,11 +120,20 @@ pub struct ConnectionAttempt {
 impl ConnectionAttempt {
     pub fn new(channel: tauri::ipc::Channel<AuthChallenge>, keys: Arc<HostKeyStore>) -> Self {
         Self {
+            agent: None,
             channel,
             pending: Default::default(),
             cancelled: Notify::new(),
             keys,
         }
+    }
+
+    pub(crate) fn allow_agent(&mut self, profile_id: &str) {
+        self.agent = Some((profile_id.to_owned(), super::agent::pending()));
+    }
+
+    pub(crate) fn revoke_agent(&self, profile_id: &str) {
+        super::agent::revoke(&self.agent, profile_id);
     }
 
     pub fn answer(&self, id: &str, reply: AuthReply) -> Result<(), AppError> {

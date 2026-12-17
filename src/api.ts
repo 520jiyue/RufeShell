@@ -47,6 +47,8 @@ const APP_ERROR_CODES = new Set<AppErrorCode>([
   "challenge_expired",
   "invalid_route",
   "interactive_failed",
+  "agent_unavailable",
+  "agent_rejected",
   "host_key_confirmation",
   "ssh",
   "sftp",
@@ -109,6 +111,10 @@ export function friendlyError(error: unknown): string {
         return t("err.invalidRoute");
       case "interactive_failed":
         return t("err.interactiveFailed");
+      case "agent_unavailable":
+        return t("err.agentUnavailable");
+      case "agent_rejected":
+        return t("err.agentRejected");
       case "session_not_found":
         return t("err.sessionNotFound");
       case "storage":

@@ -207,6 +207,16 @@ struct AppState {
     instance_guard: std::sync::Mutex<Option<single_instance::SingleInstanceGuard>>,
 }
 
+impl AppState {
+    fn revoke_agent(&self, profile_id: &str) {
+        // An attempt can be waiting for a fingerprint or a second factor.
+        for attempt in self.attempts.lock().expect("认证锁不可用").values() {
+            attempt.revoke_agent(profile_id);
+        }
+        self.sessions.revoke_agent(profile_id);
+    }
+}
+
 #[tauri::command]
 fn list_connections(state: State<'_, AppState>) -> Result<Vec<ConnectionProfile>, AppError> {
     state.store.list()
@@ -247,7 +257,18 @@ fn update_connection(
     let existing = state.store.get(&id)?;
     let prev_auth = existing.auth.clone();
     let prev_key_path = existing.private_key_path.clone();
-    let profile = ConnectionProfile::with_id(existing.id, draft)?;
+    let profile = ConnectionProfile::with_id(id.clone(), draft)?;
+    if existing.host != profile.host
+        || existing.port != profile.port
+        || existing.username != profile.username
+    {
+        let mut wb = state.workbench.load()?;
+        if let Some(meta) = wb.connection_meta.get_mut(&id).filter(|meta| meta.agent_forward) {
+            meta.agent_forward = false;
+            state.workbench.save(wb)?;
+        }
+        state.revoke_agent(&id);
+    }
     let secret = password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
     if prev_auth != profile.auth
         || (profile.auth == domain::AuthKind::PrivateKey
@@ -276,7 +297,8 @@ fn duplicate_connection(
     credentials::copy(&source.id, &copy.id)?;
     state.store.upsert(copy.clone())?;
     let mut wb = state.workbench.load()?;
-    if let Some(meta) = wb.connection_meta.get(&source.id).cloned() {
+    if let Some(mut meta) = wb.connection_meta.get(&source.id).cloned() {
+        meta.agent_forward = false;
         if meta.proxy.is_some() {
             credentials::copy(&format!("proxy:{}", source.id), &format!("proxy:{}", copy.id))?;
         }
@@ -289,7 +311,7 @@ fn duplicate_connection(
 #[tauri::command]
 fn delete_connection(id: String, state: State<'_, AppState>) -> Result<(), AppError> {
     state.store.delete(&id)?;
-    state.sessions.revoke_agent(&id);
+    state.revoke_agent(&id);
     let mut wb = state.workbench.load()?;
     if wb.connection_meta.remove(&id).is_some() {
         state.workbench.save(wb)?;
@@ -362,6 +384,7 @@ fn connection_bundle(
             .cloned()
             .unwrap_or_default();
         // Bundle-local references prevent an imported ID from selecting a local credential.
+        meta.agent_forward = false;
         for jump in &mut meta.jump_profile_ids {
             let index = profiles
                 .iter()
@@ -445,12 +468,19 @@ fn save_workbench_state(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let previous = state.workbench.load()?;
-    let revoked: Vec<_> = previous.connection_meta.iter().filter(|(id, meta)| {
-        meta.agent_forward && !workbench_state.connection_meta.get(*id).is_some_and(|m| m.agent_forward)
-    }).map(|(id, _)| id).collect();
+    let revoked: Vec<_> = previous
+        .connection_meta
+        .iter()
+        .filter(|(id, meta)| {
+            meta.agent_forward && !workbench_state.connection_meta.get(*id).is_some_and(|m| {
+                m.agent_forward && m.host_key_alias == meta.host_key_alias
+            })
+        })
+        .map(|(id, _)| id)
+        .collect();
     state.workbench.save(workbench_state)?;
     for id in revoked {
-        state.sessions.revoke_agent(id);
+        state.revoke_agent(id);
     }
     Ok(())
 }
@@ -479,6 +509,40 @@ mod connection_bundle_tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_target_can_grant_agent_access_even_when_using_first_hop_proxy() {
+        let mut wb = WorkbenchState::default();
+        let route: Vec<_> = ["gateway", "app"]
+            .into_iter()
+            .map(|id| RouteHop {
+                profile: profile(id, id, id),
+                secret: None,
+                expected_host_key: None,
+                host_key_alias: None,
+                proxy: None,
+            })
+            .collect();
+        let gateway = wb.connection_meta.entry("gateway".into()).or_default();
+        gateway.agent_forward = true;
+        let proxy = proxy::ProxyConfig {
+            kind: proxy::ProxyKind::Http,
+            host: "proxy.invalid".into(),
+            port: 8000,
+            username: String::new(),
+        };
+        gateway.proxy = Some(proxy.clone());
+        let options = route_options("app", &route, &wb).unwrap();
+        assert!(!options.agent_forward);
+        assert_eq!(options.proxy.unwrap().0.port, 8000);
+        assert!(route_options("gateway", &route, &wb).is_err());
+        let app = wb.connection_meta.entry("app".into()).or_default();
+        app.agent_forward = true;
+        app.proxy = Some(proxy::ProxyConfig { port: 9000, ..proxy });
+        let options = route_options("app", &route, &wb).unwrap();
+        assert!(options.agent_forward);
+        assert_eq!(options.proxy.unwrap().0.port, 9000);
     }
 
     #[test]
@@ -528,12 +592,14 @@ mod connection_bundle_tests {
             domain::ConnectionMeta {
                 jump_profile_ids: vec![gateway.id.clone(), relay.id.clone()],
                 host_key_alias: Some("target-key".into()),
+                agent_forward: true,
                 ..Default::default()
             },
         );
 
         let bundle =
             connection_bundle(vec![gateway.clone(), relay.clone(), target], &workbench).unwrap();
+        assert!(!bundle.connections[2].meta.agent_forward);
         assert_eq!(
             bundle.connections[2].meta.jump_profile_ids,
             ["entry:0", "entry:1"]
@@ -671,6 +737,9 @@ fn route_options(
     route: &[RouteHop],
     wb: &WorkbenchState,
 ) -> Result<sessions::RouteOptions, AppError> {
+    if route.last().is_none_or(|hop| hop.profile.id != profile_id) {
+        return Err(AppError::InvalidRoute);
+    }
     let target = wb.connection_meta.get(profile_id);
     let first = route.first().ok_or(AppError::InvalidRoute)?;
     let first_meta = wb.connection_meta.get(&first.profile.id);
@@ -700,15 +769,28 @@ fn route_options(
 }
 
 #[tauri::command]
-async fn connect_saved(
+async fn connect_saved<R: tauri::Runtime>(
     profile_id: String,
     timeout_secs: Option<u64>,
     attempt_id: String,
     challenges: tauri::ipc::Channel<AuthChallenge>,
-    app: AppHandle,
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let wb = state.workbench.load()?;
+    let (wb, attempt) = {
+        let mut attempts = state.attempts.lock().expect("认证锁不可用");
+        if attempts.contains_key(&attempt_id) {
+            return Err(AppError::InvalidRoute);
+        }
+        let wb = state.workbench.load()?;
+        let mut attempt = ConnectionAttempt::new(challenges, state.host_keys.clone());
+        if wb.connection_meta.get(&profile_id).is_some_and(|meta| meta.agent_forward) {
+            attempt.allow_agent(&profile_id);
+        }
+        let attempt = Arc::new(attempt);
+        attempts.insert(attempt_id.clone(), attempt.clone());
+        (wb, attempt)
+    };
     let timeout = timeout_secs
         .or_else(|| {
             wb.connection_meta
@@ -716,20 +798,14 @@ async fn connect_saved(
                 .and_then(|meta| meta.connect_timeout_secs)
         })
         .unwrap_or(wb.settings.connect_timeout_secs);
-    let route = saved_route(&profile_id, &wb, &state)?;
-    let options = route_options(&profile_id, &route, &wb)?;
-    let attempt = Arc::new(ConnectionAttempt::new(challenges, state.host_keys.clone()));
-    {
-        let mut attempts = state.attempts.lock().expect("认证锁不可用");
-        if attempts.contains_key(&attempt_id) {
-            return Err(AppError::InvalidRoute);
-        }
-        attempts.insert(attempt_id.clone(), attempt.clone());
+    let result = async {
+        let route = saved_route(&profile_id, &wb, &state)?;
+        let options = route_options(&profile_id, &route, &wb)?;
+        state.sessions
+            .connect_with_options(route, timeout, Some(&attempt), options)
+            .await
     }
-    let result = state
-        .sessions
-        .connect_with_options(route, timeout, Some(&attempt), options)
-        .await;
+    .await;
     state
         .attempts
         .lock()
@@ -778,10 +854,10 @@ fn cancel_connection(attempt_id: String, state: State<'_, AppState>) {
     }
 }
 
-async fn forward_events(
+async fn forward_events<R: tauri::Runtime>(
     session_id: String,
     mut events: tokio::sync::broadcast::Receiver<SessionEvent>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) {
     loop {
         match events.recv().await {

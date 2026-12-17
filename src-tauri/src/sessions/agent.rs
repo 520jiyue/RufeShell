@@ -7,7 +7,10 @@ use russh::{
     },
     Channel, ChannelOpenFailure,
 };
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::{copy_bidirectional, AsyncRead, AsyncWrite},
     sync::watch,
@@ -15,31 +18,58 @@ use tokio::{
 };
 
 type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
-pub(super) type Grant = watch::Sender<Option<AgentSessionBinding>>;
-pub(super) type Permission = watch::Receiver<Option<AgentSessionBinding>>;
+pub(super) type Grant = watch::Sender<Access>;
+pub(super) type Permission = watch::Receiver<Access>;
 
-async fn local_agent() -> Result<Agent, AppError> {
-    #[cfg(windows)]
-    let connection = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent");
-    #[cfg(unix)]
-    let connection = AgentClient::connect_env();
-    timeout(Duration::from_secs(3), connection)
-        .await
-        .map_err(|_| AppError::Credential("SSH Agent timeout".into()))?
-        .map(|client| client.dynamic())
-        .map_err(|e| AppError::Credential(format!("SSH Agent · {e}")))
+#[derive(Clone)]
+pub(super) enum Access {
+    Pending,
+    Active(AgentSessionBinding, PathBuf),
+    Revoked,
 }
 
-async fn bind(binding: &AgentSessionBinding) -> Result<Agent, AppError> {
-    let mut agent = local_agent().await?;
+pub(super) fn pending() -> Grant {
+    watch::channel(Access::Pending).0
+}
+
+pub(super) fn revoke(agent: &Option<(String, Grant)>, profile_id: &str) {
+    if let Some((owner, grant)) = agent {
+        if owner == profile_id {
+            grant.send_replace(Access::Revoked);
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn system_path() -> Result<PathBuf, AppError> {
+    #[cfg(windows)]
+    return Ok(PathBuf::from(r"\\.\pipe\openssh-ssh-agent"));
+    #[cfg(unix)]
+    std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or(AppError::AgentUnavailable)
+}
+
+async fn local_agent(path: &Path) -> Result<Agent, AppError> {
+    #[cfg(windows)]
+    let connection = AgentClient::connect_named_pipe(path);
+    #[cfg(unix)]
+    let connection = AgentClient::connect_uds(path);
+    timeout(Duration::from_secs(3), connection)
+        .await
+        .map_err(|_| AppError::AgentUnavailable)?
+        .map(|client| client.dynamic())
+        .map_err(|_| AppError::AgentUnavailable)
+}
+
+async fn bind(binding: &AgentSessionBinding, path: &Path) -> Result<Agent, AppError> {
+    let mut agent = local_agent(path).await?;
     // Bind the forwarding destination before requesting identities or relaying traffic.
     // Older system agents answer with SSH_AGENT_FAILURE for this extension.
     match timeout(Duration::from_secs(3), agent.bind_session(binding, true)).await {
         Ok(Ok(())) | Ok(Err(russh::keys::Error::AgentFailure)) => Ok(agent),
-        Ok(Err(err)) => Err(AppError::Credential(format!("SSH Agent · {err}"))),
-        Err(_) => Err(AppError::Credential(
-            "SSH Agent session binding timeout".into(),
-        )),
+        _ => Err(AppError::AgentUnavailable),
     }
 }
 
@@ -47,14 +77,33 @@ pub(super) async fn request(
     handle: &super::ClientHandle,
     terminal: &mut Channel<client::Msg>,
     grant: &Grant,
+    path: PathBuf,
 ) -> Result<(), AppError> {
+    let mut permission = grant.subscribe();
+    if !matches!(*permission.borrow(), Access::Pending) {
+        return Err(AppError::ConnectionCancelled);
+    }
     let binding = handle
         .agent_session_binding()
-        .ok_or_else(|| AppError::Ssh("SSH Agent session binding unavailable".into()))?;
-    drop(bind(binding).await?);
-    terminal.agent_forward(true).await?;
-    super::wait_for_request(terminal, "SSH Agent").await?;
-    grant.send_replace(Some(binding.clone()));
+        .ok_or(AppError::AgentUnavailable)?;
+    tokio::select! {
+        biased;
+        _ = permission.changed() => return Err(AppError::ConnectionCancelled),
+        result = async {
+            drop(bind(binding, &path).await?);
+            terminal.agent_forward(true).await?;
+            super::wait_for_request(terminal, "SSH Agent").await.map_err(|_| AppError::AgentRejected)
+        } => result?,
+    }
+    if !grant.send_if_modified(|access| {
+        if !matches!(access, Access::Pending) {
+            return false;
+        }
+        *access = Access::Active(binding.clone(), path);
+        true
+    }) {
+        return Err(AppError::ConnectionCancelled);
+    }
     Ok(())
 }
 
@@ -81,14 +130,22 @@ pub(super) async fn accept(
             .await;
         return;
     };
-    let Some(binding) = permission.borrow_and_update().clone() else {
+    let Access::Active(binding, path) = permission.borrow_and_update().clone() else {
         reply
             .reject(ChannelOpenFailure::AdministrativelyProhibited)
             .await;
         return;
     };
     tokio::spawn(async move {
-        let Ok(agent) = bind(&binding).await else {
+        let agent = tokio::select! {
+            biased;
+            _ = permission.changed() => {
+                reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+                return;
+            }
+            result = bind(&binding, &path) => result,
+        };
+        let Ok(agent) = agent else {
             reply.reject(ChannelOpenFailure::ConnectFailed).await;
             return;
         };
@@ -104,23 +161,4 @@ pub(super) async fn accept(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-    use tokio::io::duplex;
-
-    #[tokio::test]
-    async fn revoking_permission_closes_the_forwarded_stream() {
-        let (grant, permission) = watch::channel(None);
-        let (_remote_peer, remote) = duplex(64);
-        let (_agent_peer, local) = duplex(64);
-        let relay_task = tokio::spawn(relay(remote, local, permission));
-
-        grant.send_replace(None);
-
-        timeout(Duration::from_secs(1), relay_task)
-            .await
-            .expect("revocation must close the forwarded stream")
-            .unwrap();
-    }
-}
+mod tests;

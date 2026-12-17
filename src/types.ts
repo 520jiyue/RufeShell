@@ -16,6 +16,8 @@ export type AppErrorCode =
   | "challenge_expired"
   | "invalid_route"
   | "interactive_failed"
+  | "agent_unavailable"
+  | "agent_rejected"
   | "host_key_confirmation"
   | "ssh"
   | "sftp"

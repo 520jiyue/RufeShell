@@ -165,7 +165,7 @@ impl Session {
 
     async fn shutdown(&self) {
         if let Some((_, grant)) = &self.agent {
-            grant.send_replace(None);
+            grant.send_replace(agent::Access::Revoked);
         }
         if !self.close_channel_only {
             let _ = tokio::time::timeout(Duration::from_secs(3), async {
@@ -195,6 +195,8 @@ pub struct RouteOptions {
 
 pub struct SessionManager {
     sessions: Arc<StdMutex<HashMap<String, Arc<Session>>>>,
+    #[cfg(test)]
+    agent_path: Option<PathBuf>,
 }
 
 impl Default for SessionManager {
@@ -251,6 +253,8 @@ impl SessionManager {
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
+            #[cfg(test)]
+            agent_path: None,
         }
     }
 
@@ -327,7 +331,16 @@ impl SessionManager {
         let timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
         let agent = if agent_forward {
             let id = route.last().ok_or(AppError::InvalidRoute)?.profile.id.clone();
-            Some((id, tokio::sync::watch::channel(None).0))
+            let grant = match attempt {
+                Some(attempt) => attempt
+                    .agent
+                    .as_ref()
+                    .filter(|(owner, _)| owner == &id)
+                    .map(|(_, grant)| grant.clone())
+                    .ok_or(AppError::ConnectionCancelled)?,
+                None => agent::pending(),
+            };
+            Some((id, grant))
         } else {
             None
         };
@@ -341,7 +354,11 @@ impl SessionManager {
                 .await?;
             wait_for_request(&mut terminal, "终端").await?;
             if let Some((_, grant)) = &agent {
-                agent::request(&handle, &mut terminal, grant).await?;
+                #[cfg(test)]
+                let path = self.agent_path.clone().expect("use an isolated test agent");
+                #[cfg(not(test))]
+                let path = agent::system_path()?;
+                agent::request(&handle, &mut terminal, grant, path).await?;
             }
             terminal.request_shell(true).await?;
             wait_for_request(&mut terminal, "Shell").await?;
@@ -472,11 +489,7 @@ impl SessionManager {
 
     pub(crate) fn revoke_agent(&self, profile_id: &str) {
         for session in self.sessions.lock().expect("会话锁不可用").values() {
-            if let Some((owner, grant)) = &session.agent {
-                if owner == profile_id {
-                    grant.send_replace(None);
-                }
-            }
+            agent::revoke(&session.agent, profile_id);
         }
     }
 

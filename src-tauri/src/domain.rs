@@ -27,6 +27,10 @@ pub enum AppError {
     InvalidRoute,
     #[error("交互式认证失败")]
     InteractiveFailed,
+    #[error("无法连接本机 SSH Agent，请检查本机服务或关闭该目标的转发")]
+    AgentUnavailable,
+    #[error("目标服务器未接受 SSH Agent 转发请求")]
+    AgentRejected,
     #[error("SSH 错误：{0}")]
     Ssh(String),
     #[error("SFTP 错误：{0}")]
@@ -54,6 +58,8 @@ impl AppError {
             Self::ChallengeExpired => "challenge_expired",
             Self::InvalidRoute => "invalid_route",
             Self::InteractiveFailed => "interactive_failed",
+            Self::AgentUnavailable => "agent_unavailable",
+            Self::AgentRejected => "agent_rejected",
             Self::Ssh(_) => "ssh",
             Self::Sftp(_) => "sftp",
             Self::SessionNotFound => "session_not_found",

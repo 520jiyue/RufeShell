@@ -43,6 +43,7 @@ dialog form {
 }
 
 form > label,
+.connection-routing > label:not(.check-pill),
 .form-row label,
 #private-key-field > label {
   display: flex;
@@ -152,6 +153,7 @@ dialog textarea {
 
 .check-pill {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   font-size: 12px;

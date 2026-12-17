@@ -105,6 +105,15 @@ export function sendTerminalReply(session: Session, data: string): Promise<void>
   return enqueue(session, data, null);
 }
 
+export async function pasteClipboard(session: Session): Promise<void> {
+  const sourceId = session.id;
+  const batch = group;
+  const text = await navigator.clipboard?.readText();
+  if (text && batch === group && session.id === sourceId && getActiveSession() === session && session.status === "connected") {
+    session.terminal.paste(text);
+  }
+}
+
 export async function sendSessionInput(source: Session, data: string, command?: string): Promise<void> {
   const batch = group;
   if (!batch || source.id !== batch.source || (!batch.live && command === undefined)) {
@@ -114,7 +123,12 @@ export async function sendSessionInput(source: Session, data: string, command?: 
   checkBroadcast();
   if (group !== batch) return;
   const results = $("#broadcast-results");
-  if (command !== undefined) results.replaceChildren();
+  if (command !== undefined) {
+    // Keep outstanding writes visible if another command is sent before they finish.
+    for (const row of results.querySelectorAll("div")) {
+      if (!row.querySelector("[data-pending]")) row.remove();
+    }
+  }
   await Promise.all(batch.ids.map(async id => {
     const target = state.sessions.get(id)!;
     const name = label(target);

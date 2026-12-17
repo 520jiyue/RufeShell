@@ -4,6 +4,7 @@ import { getActiveSession, state } from "../state.ts";
 import { applyAppTheme, resolveTerminalTheme } from "../themes.ts";
 import type { Session } from "../types.ts";
 import { $, formatBytes, notify } from "../utils.ts";
+import { looksLikePasswordPrompt } from "../utils/sensitive.ts";
 import { getDeduplicatedCommands, recordCommandHistory, updateHistoryOutcome } from "./history.ts";
 import { broadcastingCommands, initBroadcastInput, sendSessionInput } from "./broadcast.ts";
 
@@ -49,6 +50,10 @@ export async function sendCommandToSession(
 }
 
 export function trackTerminalInput(session: Session, data: string): void {
+  if (looksLikePasswordPrompt(session.recentOutputTail)) {
+    session.inputBuffer = "";
+    return;
+  }
   for (const ch of data) {
     if (ch === "\r") {
       const line = session.inputBuffer;

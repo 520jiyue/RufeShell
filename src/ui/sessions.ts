@@ -18,7 +18,7 @@ import { resolveTerminalTheme } from "../themes.ts";
 import type { Connection, LocalShellKind, Session, SessionMode } from "../types.ts";
 import { $, escapeHtml, notify, setGlobalStatus } from "../utils.ts";
 import { refreshDualPane } from "./dualFiles.ts";
-import { checkBroadcast, sendSessionInput, sendTerminalReply } from "./broadcast.ts";
+import { checkBroadcast, pasteClipboard, sendSessionInput, sendTerminalReply } from "./broadcast.ts";
 import { loadDirectory, toggleFilesPanel } from "./files.ts";
 import { startMetrics } from "./metrics.ts";
 import { refreshActiveOpsTab } from "./ops.ts";
@@ -336,13 +336,7 @@ function attachTerminalInteractions(session: Session): void {
 
     if (ctrl && event.shiftKey && lower === "v") {
       event.preventDefault();
-      const sourceId = session.id;
-      void navigator.clipboard
-        ?.readText()
-        .then(text => {
-          if (text && sourceId === state.activeId && session.id === sourceId && session.status === "connected") terminal.paste(text);
-        })
-        .catch(() => undefined);
+      void pasteClipboard(session).catch(() => undefined);
       return false;
     }
 
@@ -388,13 +382,7 @@ function attachTerminalInteractions(session: Session): void {
       return;
     }
     if (session.status !== "connected") return;
-    const sourceId = session.id;
-    void navigator.clipboard
-      ?.readText()
-      .then(text => {
-        if (text && sourceId === state.activeId && session.id === sourceId && session.status === "connected") terminal.paste(text);
-      })
-      .catch(() => undefined);
+    void pasteClipboard(session).catch(() => undefined);
   });
 }
 
