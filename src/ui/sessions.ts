@@ -18,7 +18,7 @@ import { resolveTerminalTheme } from "../themes.ts";
 import type { Connection, LocalShellKind, Session, SessionMode } from "../types.ts";
 import { $, escapeHtml, notify, setGlobalStatus } from "../utils.ts";
 import { refreshDualPane } from "./dualFiles.ts";
-import { checkBroadcast, sendSessionInput } from "./broadcast.ts";
+import { checkBroadcast, sendSessionInput, sendTerminalReply } from "./broadcast.ts";
 import { loadDirectory, toggleFilesPanel } from "./files.ts";
 import { startMetrics } from "./metrics.ts";
 import { refreshActiveOpsTab } from "./ops.ts";
@@ -292,7 +292,7 @@ function attachTerminalInteractions(session: Session): void {
     const fromKey = keyData === data;
     keyData = undefined;
     if (!fromKey && data.startsWith("\x1b") && !data.startsWith("\x1b[200~")) {
-      if (session.status === "connected") void api.terminalInput(session.id, data).catch(error => notify(friendlyError(error), true));
+      if (session.status === "connected") void sendTerminalReply(session, data).catch(error => notify(friendlyError(error), true));
       return;
     }
     if (session.status !== "connected") return;
@@ -335,12 +335,12 @@ function attachTerminalInteractions(session: Session): void {
     }
 
     if (ctrl && event.shiftKey && lower === "v") {
+      event.preventDefault();
+      const sourceId = session.id;
       void navigator.clipboard
         ?.readText()
         .then(text => {
-          if (text && session.status === "connected") {
-            void sendSessionInput(session, text).catch(error => notify(friendlyError(error), true));
-          }
+          if (text && sourceId === state.activeId && session.id === sourceId && session.status === "connected") terminal.paste(text);
         })
         .catch(() => undefined);
       return false;
@@ -388,10 +388,11 @@ function attachTerminalInteractions(session: Session): void {
       return;
     }
     if (session.status !== "connected") return;
+    const sourceId = session.id;
     void navigator.clipboard
       ?.readText()
       .then(text => {
-        if (text) void sendSessionInput(session, text).catch(error => notify(friendlyError(error), true));
+        if (text && sourceId === state.activeId && session.id === sourceId && session.status === "connected") terminal.paste(text);
       })
       .catch(() => undefined);
   });
@@ -477,7 +478,7 @@ function buildSessionInstance(
   state.sessions.set(id, session);
 
   for (const bytes of state.pendingOutput.get(id) ?? []) {
-    terminal.write(bytes);
+    writeChunkWithHistory(session, bytes);
   }
   state.pendingOutput.delete(id);
 
@@ -628,6 +629,9 @@ async function performReconnect(session: Session): Promise<void> {
     state.networkHistory.delete(oldId);
 
     session.id = newId;
+    session.recentOutputTail = "";
+    session.inputBuffer = "";
+    session.lastHistoryEntryId = undefined;
     session.status = "connected";
     session.reconnectAttempts = 0;
     cancelAutoReconnect(session);
@@ -637,7 +641,7 @@ async function performReconnect(session: Session): Promise<void> {
     }
 
     for (const bytes of state.pendingOutput.get(newId) ?? []) {
-      session.terminal.write(bytes);
+      writeChunkWithHistory(session, bytes);
     }
     state.pendingOutput.delete(newId);
 

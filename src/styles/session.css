@@ -299,8 +299,6 @@
   padding: 6px 10px;
   color: var(--warn-text);
   font-size: 12px;
-  max-height: 140px;
-  overflow: auto;
   flex: none;
   overflow-wrap: anywhere;
 }
@@ -313,7 +311,8 @@
 }
 
 #broadcast-bar button { flex: none; }
-#broadcast-results { display: grid; gap: 3px; }
+#broadcast-bar strong { max-height: 64px; overflow: auto; }
+#broadcast-results { display: grid; gap: 3px; max-height: 82px; overflow: auto; }
 #broadcast-targets { max-height: 44vh; overflow: auto; overflow-wrap: anywhere; }
 
 .broadcast-target {

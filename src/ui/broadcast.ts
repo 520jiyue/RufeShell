@@ -1,4 +1,4 @@
-import { api, friendlyError } from "../api.ts";
+import { api, friendlyError, getErrorCode } from "../api.ts";
 import { t, onLanguageChange } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import { getActiveSession, state } from "../state.ts";
@@ -11,6 +11,22 @@ type Group = { source: string; ids: string[]; live: boolean };
 let group: Group | null = null;
 const queues = new Map<string, { tail: Promise<void>; bytes: number }>();
 const encoder = new TextEncoder();
+const skipped = Symbol("skipped");
+
+function updateBar(): void {
+  const bar = $("#broadcast-bar");
+  const results = $("#broadcast-results");
+  const heading = bar.querySelector("strong")!;
+  if (group) {
+    const names = group.ids.map(id => label(state.sessions.get(id)!)).join(" / ");
+    heading.textContent = t(group.live ? "broadcast.live" : "broadcast.commands", { count: group.ids.length }) + " · " + names;
+  } else {
+    heading.textContent = t("broadcast.stopped");
+  }
+  bar.querySelector("button")!.textContent = t(group ? "common.stop" : "common.close");
+  bar.classList.toggle("hidden", !group && !results.childElementCount);
+  $("#quick-broadcast-settings").classList.toggle("active", !!group);
+}
 
 function eligible(session?: Session): session is Session {
   return session?.kind === "ssh" && !session.isDockerExec && session.status === "connected" && !session.manualClose;
@@ -30,8 +46,10 @@ function blocked(session: Session): boolean {
 export function stopBroadcast(): void {
   if (!group) return;
   group = null;
-  $("#broadcast-bar").classList.add("hidden");
-  $("#quick-broadcast-settings").classList.remove("active");
+  for (const result of document.querySelectorAll<HTMLElement>("#broadcast-results [data-pending]")) {
+    result.textContent = t(result.dataset.pending === "writing" ? "broadcast.unknown" : "broadcast.skipped");
+  }
+  updateBar();
 }
 
 export function checkBroadcast(): void {
@@ -41,14 +59,14 @@ export function checkBroadcast(): void {
       group.ids.some(id => !eligible(state.sessions.get(id)))) {
     stopBroadcast();
     notify(t("broadcast.targetDisconnected"), true);
-  } else if (group.ids.some(id => blocked(state.sessions.get(id)!))) {
+  } else if (blocked(active) || group.ids.some(id => blocked(state.sessions.get(id)!))) {
     stopBroadcast();
     notify(t("broadcast.promptPaused"), true);
   }
 }
 
 // Serialize each target independently. Stopping invalidates work that is still queued.
-function enqueue(target: Session, data: string, batch: Group | null): Promise<void> {
+function enqueue(target: Session, data: string, batch: Group | null, receipt?: HTMLElement): Promise<void> {
   const id = target.id;
   const queue = queues.get(id) ?? { tail: Promise.resolve(), bytes: 0 };
   const size = encoder.encode(data).length;
@@ -57,11 +75,23 @@ function enqueue(target: Session, data: string, batch: Group | null): Promise<vo
   }
   queue.bytes += size;
   const write = queue.tail.then(async () => {
-    if (target.id !== id || target.status !== "connected" || state.sessions.get(id) !== target ||
-        (batch && (group !== batch || !eligible(target) || blocked(target)))) {
-      throw new Error(t("broadcast.skipped"));
+    if (batch && group === batch && blocked(target)) checkBroadcast();
+    if (batch && (group !== batch || !eligible(target))) throw skipped;
+    if (target.id !== id || target.status !== "connected" || state.sessions.get(id) !== target) {
+      throw new Error(t("term.notConnected"));
     }
-    await api.terminalInput(id, data);
+    if (receipt) receipt.dataset.pending = "writing";
+    // Keep the queue ordered even when IPC has not acknowledged a write yet.
+    const timer = batch && window.setTimeout(() => {
+      if (group !== batch) return;
+      stopBroadcast();
+      notify(label(target) + " · " + t("broadcast.unknown"), true);
+    }, 15000);
+    try {
+      await api.terminalInput(id, data);
+    } finally {
+      if (timer) window.clearTimeout(timer);
+    }
   }).finally(() => {
     queue.bytes -= size;
     if (queue.bytes === 0) queues.delete(id);
@@ -69,6 +99,10 @@ function enqueue(target: Session, data: string, batch: Group | null): Promise<vo
   queue.tail = write.catch(() => undefined);
   queues.set(id, queue);
   return write;
+}
+
+export function sendTerminalReply(session: Session, data: string): Promise<void> {
+  return enqueue(session, data, null);
 }
 
 export async function sendSessionInput(source: Session, data: string, command?: string): Promise<void> {
@@ -84,28 +118,39 @@ export async function sendSessionInput(source: Session, data: string, command?: 
   await Promise.all(batch.ids.map(async id => {
     const target = state.sessions.get(id)!;
     const name = label(target);
-    const result = command === undefined ? null : document.createElement("span");
+    const result = command === undefined ? undefined : document.createElement("span");
     if (result) {
-      result.textContent = name + " · …";
-      results.append(result);
+      const row = document.createElement("div");
+      result.dataset.pending = "queued";
+      result.textContent = "…";
+      row.append(name + " · ", result);
+      results.append(row);
     }
     try {
-      await enqueue(target, data, batch);
+      await enqueue(target, data, batch, result);
       if (result && command !== undefined) {
-        result.textContent = name + " · " + t("broadcast.written");
+        result.textContent = t("broadcast.written");
+        if (target.id !== id) return;
         const entry = recordCommandHistory(target, command, "sent");
         if (entry) target.lastHistoryEntryId = entry.id;
       }
     } catch (error) {
-      const detail = friendlyError(error);
+      if (error === skipped) {
+        if (result) result.textContent = t("broadcast.skipped");
+        return;
+      }
+      const uncertain = getErrorCode(error) === "ssh" || getErrorCode(error) === "io";
+      const detail = uncertain ? t("broadcast.unknown") : friendlyError(error);
       if (result && command !== undefined) {
-        result.textContent = t("broadcast.sendFailed", { name, detail });
+        result.textContent = uncertain ? detail : t("broadcast.failed", { detail });
         result.classList.add("form-error");
-        recordCommandHistory(target, command, "failed");
+        if (!uncertain && target.id === id) recordCommandHistory(target, command, "failed");
       } else if (group === batch) {
         stopBroadcast();
         notify(t("broadcast.sendFailed", { name, detail }), true);
       }
+    } finally {
+      if (result) delete result.dataset.pending;
     }
   }));
 }
@@ -127,14 +172,20 @@ export function initBroadcastInput(): void {
   bar.innerHTML = `<div><strong></strong><button class="subtle" type="button"></button></div>
     <div id="broadcast-results" aria-live="polite"></div>`;
   $("#terminal-panel").after(bar);
-  bar.querySelector("button")!.onclick = stopBroadcast;
+  bar.querySelector("button")!.onclick = () => {
+    if (group) stopBroadcast();
+    else {
+      $("#broadcast-results").replaceChildren();
+      updateBar();
+    }
+  };
   const dialog = document.createElement("dialog");
   dialog.id = "broadcast-input-dialog";
   document.body.append(dialog);
   function translate(): void {
     button.title = t("broadcast.configure");
     button.setAttribute("aria-label", button.title);
-    bar.querySelector("button")!.textContent = t("common.stop");
+    updateBar();
   }
   onLanguageChange(translate);
   translate();
@@ -156,24 +207,28 @@ export function initBroadcastInput(): void {
         <button type="submit" class="primary">${t("broadcast.start")}</button></div></form>`;
     dialog.querySelector("button")!.onclick = () => dialog.close();
     const form = dialog.querySelector("form")!;
+    const start = form.querySelector<HTMLButtonElement>("[type=submit]")!;
+    const updateCount = () => {
+      start.textContent = t("broadcast.start") + " (" + form.querySelectorAll('[name="target"]:checked').length + ")";
+    };
+    form.onchange = updateCount;
+    updateCount();
+    const sourceId = source.id;
     form.onsubmit = event => {
       event.preventDefault();
       const data = new FormData(form);
       const ids = [...new Set(data.getAll("target").map(String))];
       const live = data.has("live");
-      if (!ids.length || (live && !ids.includes(source.id))) {
+      if (!ids.length || (live && !ids.includes(sourceId))) {
         dialog.querySelector(".form-error")!.textContent = t(live ? "broadcast.sourceRequired" : "broadcast.selectTarget");
         return;
       }
-      group = {source: source.id, ids, live};
+      group = { source: sourceId, ids, live };
       dialog.close();
       checkBroadcast();
       if (!group) return;
-      const names = ids.map(id => label(state.sessions.get(id)!)).join(" / ");
-      bar.querySelector("strong")!.textContent = t(live ? "broadcast.live" : "broadcast.commands", {count:ids.length}) + " · " + names;
       $("#broadcast-results").replaceChildren();
-      bar.classList.remove("hidden");
-      button.classList.add("active");
+      updateBar();
       if (live) source.terminal.focus();
       else $("#quick-command-input").focus();
     };
