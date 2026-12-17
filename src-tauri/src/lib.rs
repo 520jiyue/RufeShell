@@ -289,6 +289,7 @@ fn duplicate_connection(
 #[tauri::command]
 fn delete_connection(id: String, state: State<'_, AppState>) -> Result<(), AppError> {
     state.store.delete(&id)?;
+    state.sessions.revoke_agent(&id);
     let mut wb = state.workbench.load()?;
     if wb.connection_meta.remove(&id).is_some() {
         state.workbench.save(wb)?;
@@ -443,7 +444,15 @@ fn save_workbench_state(
     workbench_state: WorkbenchState,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    state.workbench.save(workbench_state)
+    let previous = state.workbench.load()?;
+    let revoked: Vec<_> = previous.connection_meta.iter().filter(|(id, meta)| {
+        meta.agent_forward && !workbench_state.connection_meta.get(*id).is_some_and(|m| m.agent_forward)
+    }).map(|(id, _)| id).collect();
+    state.workbench.save(workbench_state)?;
+    for id in revoked {
+        state.sessions.revoke_agent(id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -655,6 +664,36 @@ fn saved_route(
     Ok(route)
 }
 
+fn route_options(
+    profile_id: &str,
+    route: &[RouteHop],
+    wb: &WorkbenchState,
+) -> Result<sessions::RouteOptions, AppError> {
+    let target = wb.connection_meta.get(profile_id);
+    let first = route.first().ok_or(AppError::InvalidRoute)?;
+    let first_meta = wb.connection_meta.get(&first.profile.id);
+    let owner = if target.is_some_and(|m| m.proxy.is_some()) {
+        (profile_id, target)
+    } else {
+        (first.profile.id.as_str(), first_meta)
+    };
+    let proxy = if let Some(config) = owner.1.and_then(|m| m.proxy.as_ref()) {
+        config.validate()?;
+        let password = if config.username.is_empty() {
+            None
+        } else {
+            Some(credentials::get(&format!("proxy:{}", owner.0)).map_err(|err| match err {
+                AppError::PasswordRequired => AppError::Credential("请编辑该连接并补充代理密码".into()),
+                other => other,
+            })?)
+        };
+        Some((config.clone(), password))
+    } else {
+        None
+    };
+    Ok(sessions::RouteOptions { proxy, agent_forward: target.is_some_and(|m| m.agent_forward) })
+}
+
 #[tauri::command]
 async fn connect_saved(
     profile_id: String,
@@ -673,6 +712,7 @@ async fn connect_saved(
         })
         .unwrap_or(wb.settings.connect_timeout_secs);
     let route = saved_route(&profile_id, &wb, &state)?;
+    let options = route_options(&profile_id, &route, &wb)?;
     let attempt = Arc::new(ConnectionAttempt::new(challenges, state.host_keys.clone()));
     {
         let mut attempts = state.attempts.lock().expect("认证锁不可用");
@@ -683,7 +723,7 @@ async fn connect_saved(
     }
     let result = state
         .sessions
-        .connect_route(route, timeout, Some(&attempt))
+        .connect_with_options(route, timeout, Some(&attempt), options)
         .await;
     state
         .attempts
