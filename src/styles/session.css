@@ -292,6 +292,60 @@
   height: 26px;
 }
 
+#broadcast-bar {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--warn-text);
+  font-size: 12px;
+  max-height: 140px;
+  overflow: auto;
+  flex: none;
+  overflow-wrap: anywhere;
+}
+
+#broadcast-bar > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#broadcast-bar button { flex: none; }
+#broadcast-results { display: grid; gap: 3px; }
+#broadcast-targets { max-height: 44vh; overflow: auto; overflow-wrap: anywhere; }
+
+.broadcast-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.broadcast-target input {
+  width: auto;
+  accent-color: var(--accent);
+}
+
+.broadcast-target span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.broadcast-target small {
+  color: var(--text-secondary);
+}
+
+.broadcast-toggle {
+  margin-top: 12px;
+}
+
 .quick-command-bar .subtle {
   padding: 4px 10px;
   font-size: 11px;

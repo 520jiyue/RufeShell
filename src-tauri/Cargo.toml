@@ -28,6 +28,7 @@ ssh-key = { version = "=0.7.0-rc.12", features = ["ed25519", "rsa", "encryption"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.22"
+glob = "0.3"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 windows-sys = { version = "0.61.2", features = [

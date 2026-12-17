@@ -26,6 +26,8 @@ import type {
   Status,
   SystemMetrics,
   SystemdUnit,
+  SshConfigEntry,
+  SshConfigImportResult,
   TransferConflict,
   TransferDirection,
   TransferTask,
@@ -141,6 +143,13 @@ export const api = {
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
   exportConnections: (path: string) => invoke<number>("export_connections", { path }),
   importConnections: (path: string) => invoke<number>("import_connections", { path }),
+  previewSshConfig: (path?: string | null) =>
+    invoke<SshConfigEntry[]>("preview_ssh_config", { path: path ?? null }),
+  importSshConfig: (path: string | null, selections: Array<{
+    entry: SshConfigEntry; name: string; identity: string | null; forward_agent: boolean;
+  }>) => invoke<SshConfigImportResult>("import_ssh_config", { path, selections }),
+  saveProxyPassword: (profileId: string, password: string | null) =>
+    invoke<void>("save_proxy_password", { profileId, password }),
   loadWorkbenchState: () => invoke<WorkbenchState>("load_workbench_state"),
   saveWorkbenchState: (workbenchState: WorkbenchState) =>
     invoke<void>("save_workbench_state", { workbenchState }),
@@ -368,6 +377,12 @@ export const dialogs = {
       multiple: false,
       title: t("dialog.pickImport"),
       filters: [{ name: t("dialog.filterJson"), extensions: ["json"] }],
+    }),
+  pickSshConfigPath: () =>
+    open({
+      multiple: false,
+      title: t("dialog.pickSshConfig"),
+      filters: [{ name: "SSH config", extensions: ["*"] }],
     }),
   pickLogSavePath: (defaultName: string) =>
     save({

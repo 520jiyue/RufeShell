@@ -18,6 +18,7 @@ import { resolveTerminalTheme } from "../themes.ts";
 import type { Connection, LocalShellKind, Session, SessionMode } from "../types.ts";
 import { $, escapeHtml, notify, setGlobalStatus } from "../utils.ts";
 import { refreshDualPane } from "./dualFiles.ts";
+import { checkBroadcast, sendSessionInput } from "./broadcast.ts";
 import { loadDirectory, toggleFilesPanel } from "./files.ts";
 import { startMetrics } from "./metrics.ts";
 import { refreshActiveOpsTab } from "./ops.ts";
@@ -47,10 +48,9 @@ function decodeBase64Bytes(base64: string): Uint8Array {
 
 function writeChunkWithHistory(session: Session, bytes: Uint8Array): void {
   session.terminal.write(bytes);
-  if (session.lastHistoryEntryId) {
-    const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
-    trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
-  }
+  const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
+  trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
+  checkBroadcast();
 }
 
 function flushQueuedWrites(): void {
@@ -149,6 +149,7 @@ export function setSessionMode(mode: SessionMode): void {
   if (!supportsOps(session)) mode = "terminal";
   else if (!supportsSftp(session) && mode === "dual") mode = "terminal";
   session.mode = mode;
+  checkBroadcast();
 
   document.querySelectorAll<HTMLButtonElement>("[data-session-mode]").forEach(btn =>
     btn.classList.toggle("active", btn.dataset.sessionMode === mode),
@@ -171,6 +172,7 @@ export function setSessionMode(mode: SessionMode): void {
 }
 
 export function renderTabs(): void {
+  checkBroadcast();
   const tabbar = $("#tabbar");
   tabbar.innerHTML = [...state.sessions.values()]
     .map(
@@ -283,10 +285,19 @@ export function activateSession(id: string): void {
 function attachTerminalInteractions(session: Session): void {
   const { terminal } = session;
 
+  // xterm also emits focus reports and device replies through onData.
+  let keyData: string | undefined;
+  terminal.onKey(({ key }) => { keyData = key; });
   terminal.onData(data => {
+    const fromKey = keyData === data;
+    keyData = undefined;
+    if (!fromKey && data.startsWith("\x1b") && !data.startsWith("\x1b[200~")) {
+      if (session.status === "connected") void api.terminalInput(session.id, data).catch(error => notify(friendlyError(error), true));
+      return;
+    }
     if (session.status !== "connected") return;
     trackTerminalInput(session, data);
-    void api.terminalInput(session.id, data).catch(error => notify(friendlyError(error), true));
+    void sendSessionInput(session, data).catch(error => notify(friendlyError(error), true));
   });
 
   terminal.onResize(size => {
@@ -328,7 +339,7 @@ function attachTerminalInteractions(session: Session): void {
         ?.readText()
         .then(text => {
           if (text && session.status === "connected") {
-            void api.terminalInput(session.id, text);
+            void sendSessionInput(session, text).catch(error => notify(friendlyError(error), true));
           }
         })
         .catch(() => undefined);
@@ -380,7 +391,7 @@ function attachTerminalInteractions(session: Session): void {
     void navigator.clipboard
       ?.readText()
       .then(text => {
-        if (text) void api.terminalInput(session.id, text);
+        if (text) void sendSessionInput(session, text).catch(error => notify(friendlyError(error), true));
       })
       .catch(() => undefined);
   });
@@ -709,6 +720,7 @@ export async function disconnectSession(id: string): Promise<void> {
   if (!session) return;
 
   session.manualClose = true;
+  checkBroadcast();
   session.reconnectController?.abort();
   cancelAutoReconnect(session);
 

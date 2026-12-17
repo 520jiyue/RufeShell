@@ -67,6 +67,26 @@ form > label,
   margin-bottom: 0;
 }
 
+.connection-routing {
+  margin: 6px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-card);
+}
+
+.connection-routing summary {
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.connection-routing[open] summary { margin-bottom: 12px; }
+.connection-routing .form-row { gap: 10px; }
+.connection-routing label { margin-bottom: 10px; }
+.connection-routing .check-pill { flex-direction: row; align-items: center; }
+.connection-routing .check-pill input { width: auto; }
+
 dialog input,
 dialog textarea,
 dialog select {
@@ -625,6 +645,39 @@ dialog.wide-dialog {
   height: min(680px, calc(100vh - 60px));
   overflow: hidden;
 }
+
+.ssh-config-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 24px 20px;
+}
+
+.ssh-config-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.ssh-config-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.ssh-config-row:last-child { border-bottom: 0; }
+.ssh-config-row input { flex: none; width: auto; accent-color: var(--accent); }
+.ssh-config-row > span { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.ssh-config-row small { color: var(--text-secondary); overflow-wrap: anywhere; }
+.ssh-config-row .ssh-config-details { color: var(--warn-text); }
+.ssh-config-row.is-blocked { opacity: 0.65; cursor: default; }
+.ssh-config-result { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 96px; overflow: auto; }
 
 .modal-shell {
   display: flex;

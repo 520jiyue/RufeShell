@@ -1,0 +1,512 @@
+use crate::domain::{
+    AppError, AuthKind, ConnectionBundle, ConnectionMeta, ConnectionProfile, ExportedConnection,
+    SshConfigImportResult, SshConfigImportSkip,
+};
+use crate::AppState;
+use glob::{MatchOptions, Pattern};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, serde::Deserialize)]
+pub struct SshConfigEntry {
+    pub alias: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub identity_files: Vec<String>,
+    pub jumps: Vec<String>,
+    pub forward_agent: bool,
+    pub host_key_alias: Option<String>,
+    pub warnings: Vec<String>,
+    pub blocked: bool,
+}
+
+#[derive(Default)]
+struct Config {
+    lines: Vec<(String, Vec<String>)>,
+    stack: Vec<PathBuf>,
+    bytes: usize,
+    base: PathBuf,
+}
+
+fn words(line: &str) -> Result<Vec<String>, AppError> {
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = line.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '#' if quote.is_none() && word.is_empty() => break,
+            c if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(ch),
+            '\\' if matches!(chars.peek(), Some(' ' | '"' | '\'' | '#')) => {
+                word.push(chars.next().unwrap())
+            }
+            c if quote.is_none() && (c.is_whitespace() || (c == '=' && tokens.is_empty())) => {
+                if !word.is_empty() {
+                    tokens.push(std::mem::take(&mut word));
+                }
+            }
+            '=' if quote.is_none() && tokens.len() == 1 && word.is_empty() => (),
+            _ => word.push(ch),
+        }
+    }
+    if quote.is_some() {
+        return Err(AppError::Validation("SSH config 引号未闭合".into()));
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+    Ok(tokens)
+}
+
+fn expand_home(value: &str) -> PathBuf {
+    if let Some(relative) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        if let Some(home) = std::env::home_dir() {
+            return home.join(relative);
+        }
+    }
+    PathBuf::from(value)
+}
+
+impl Config {
+    fn read(&mut self, path: &Path) -> Result<(), AppError> {
+        let canonical = path.canonicalize()?;
+        if self.stack.contains(&canonical) || self.stack.len() >= 16 {
+            return Err(AppError::Validation(
+                "SSH config Include 循环或嵌套过深".into(),
+            ));
+        }
+        self.stack.push(canonical);
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > 4_194_304 || self.bytes + meta.len() as usize > 4_194_304
+        {
+            return Err(AppError::Validation(
+                "SSH config 文件无效或超过 4 MiB".into(),
+            ));
+        }
+        let text = fs::read_to_string(path)?;
+        self.bytes += text.len();
+        for line in text.lines() {
+            let mut tokens = words(line)?;
+            if tokens.is_empty() {
+                continue;
+            }
+            let key = tokens.remove(0).to_ascii_lowercase();
+            if tokens.is_empty() {
+                return Err(AppError::Validation(format!("SSH config 缺少参数：{key}")));
+            }
+            if key != "include" {
+                self.lines.push((key, tokens));
+                continue;
+            }
+            for include in tokens {
+                let path = self.base.join(expand_home(&include));
+                let paths = glob::glob(&path.to_string_lossy())
+                    .map_err(|err| AppError::Validation(err.to_string()))?;
+                for file in paths {
+                    self.read(&file.map_err(|err| AppError::Io(err.to_string()))?)?;
+                }
+            }
+        }
+        self.stack.pop();
+        Ok(())
+    }
+
+    fn resolve(&self, alias: &str) -> Result<SshConfigEntry, AppError> {
+        let mut active = true;
+        let mut values = HashMap::<&str, &str>::new();
+        let mut keys = Vec::new();
+        let mut warnings = Vec::new();
+        let mut blocked = false;
+        for (key, args) in &self.lines {
+            let value = args[0].as_str();
+            match key.as_str() {
+                "host" => active = matches_host(alias, args)?,
+                "match" if args.len() == 1 && value.eq_ignore_ascii_case("all") => active = true,
+                "match" if args.len() == 2 && value.eq_ignore_ascii_case("originalhost") => {
+                    active = matches_host(
+                        alias,
+                        &args[1].split(',').map(str::to_owned).collect::<Vec<_>>(),
+                    )?;
+                }
+                "match" => {
+                    active = false;
+                    warnings.push("Match".into());
+                }
+                _ if !active => (),
+                "identityfile" => {
+                    if !value.eq_ignore_ascii_case("none") && !keys.contains(&value) {
+                        keys.push(value);
+                    }
+                }
+                "proxycommand" | "proxyjump" => {
+                    if values.contains_key("route") {
+                        continue;
+                    }
+                    values.insert("route", key);
+                    if value.eq_ignore_ascii_case("none") {
+                        continue;
+                    }
+                    if key == "proxycommand" {
+                        blocked = true;
+                        warnings.push("ProxyCommand".into());
+                    } else {
+                        values.insert("proxyjump", value);
+                    }
+                }
+                "hostname" | "user" | "port" | "hostkeyalias" | "forwardagent" => {
+                    values.entry(key).or_insert(value);
+                }
+                "localcommand" | "remotecommand" | "identityagent" | "certificatefile"
+                | "userknownhostsfile" => warnings.push(key.clone()),
+                _ => (),
+            }
+        }
+        let username = values
+            .get("user")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
+            });
+        let port = values
+            .get("port")
+            .unwrap_or(&"22")
+            .parse::<u16>()
+            .unwrap_or_default();
+        if port == 0 {
+            warnings.push("Port".into());
+            blocked = true;
+        }
+        let host = values
+            .get("hostname")
+            .unwrap_or(&alias)
+            .replace("%h", alias);
+        let identity_files = keys
+            .into_iter()
+            .map(|k| {
+                let path = k
+                    .replace("%h", &host)
+                    .replace("%n", alias)
+                    .replace("%r", &username)
+                    .replace("%p", &port.to_string())
+                    .replace(
+                        "%d",
+                        &std::env::home_dir().unwrap_or_default().to_string_lossy(),
+                    );
+                expand_home(&path).to_string_lossy().into_owned()
+            })
+            .collect();
+        let jumps = values
+            .get("proxyjump")
+            .map(|s| s.split(',').map(str::to_owned).collect())
+            .unwrap_or_default();
+        let forward_agent = values
+            .get("forwardagent")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("no"));
+        let host_key_alias = values.get("hostkeyalias").map(|v| v.to_string());
+        warnings.sort();
+        warnings.dedup();
+        Ok(SshConfigEntry {
+            alias: alias.into(),
+            host,
+            port,
+            username,
+            identity_files,
+            jumps,
+            forward_agent,
+            host_key_alias,
+            warnings,
+            blocked,
+        })
+    }
+}
+
+fn matches_host(alias: &str, patterns: &[String]) -> Result<bool, AppError> {
+    let mut matched = false;
+    for raw in patterns {
+        let pattern = Pattern::new(raw.trim_start_matches('!'))
+            .map_err(|e| AppError::Validation(e.to_string()))?;
+        if pattern.matches_with(
+            alias,
+            MatchOptions {
+                case_sensitive: false,
+                ..MatchOptions::new()
+            },
+        ) {
+            if raw.starts_with('!') {
+                return Ok(false);
+            }
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
+fn jump_parts(value: &str) -> Result<(&str, Option<&str>, Option<u16>), AppError> {
+    let (user, host) = value
+        .rsplit_once('@')
+        .map_or((None, value), |(user, host)| (Some(user), host));
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => (
+            host,
+            Some(
+                port.parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| AppError::Validation("ProxyJump 端口无效".into()))?,
+            ),
+        ),
+        _ => (host, None),
+    };
+    let host = host.trim_matches(['[', ']']);
+    if host.is_empty() || user == Some("") || host.contains(['*', '?', '/', '@']) {
+        return Err(AppError::Validation("ProxyJump 地址无效".into()));
+    }
+    Ok((host, user, port))
+}
+
+pub fn parse(path: &Path) -> Result<Vec<SshConfigEntry>, AppError> {
+    let mut config = Config {
+        base: path.parent().unwrap_or(Path::new(".")).to_owned(),
+        ..Config::default()
+    };
+    config.read(path)?;
+    let mut names = Vec::new();
+    let mut known = HashSet::new();
+    for (directive, args) in &config.lines {
+        if directive != "host" {
+            continue;
+        }
+        for name in args {
+            if !name.starts_with('!')
+                && !name.contains(['*', '?'])
+                && known.insert(name.to_lowercase())
+            {
+                names.push(name.clone());
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    let mut i = 0;
+    while i < names.len() {
+        let name = names[i].clone();
+        let (host, user, port) = jump_parts(&name)?;
+        let mut row = config.resolve(host)?;
+        row.alias = name.clone();
+        if let Some(user) = user {
+            row.username = user.to_owned();
+        }
+        if let Some(port) = port {
+            row.port = port;
+        }
+        for jump in &row.jumps {
+            if known.insert(jump.to_lowercase()) {
+                names.push(jump.clone());
+            }
+        }
+        entries.push(row);
+        i += 1;
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+pub async fn preview_ssh_config(path: Option<String>) -> Result<Vec<SshConfigEntry>, AppError> {
+    let path = path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| expand_home("~/.ssh/config"));
+    tokio::task::spawn_blocking(move || parse(&path))
+        .await
+        .map_err(|err| AppError::Io(err.to_string()))?
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Selection {
+    entry: SshConfigEntry,
+    name: String,
+    identity: Option<String>,
+    forward_agent: bool,
+}
+
+fn prepare_import(
+    entries: Vec<SshConfigEntry>,
+    selections: Vec<Selection>,
+    existing: &[ConnectionProfile],
+) -> Result<(ConnectionBundle, Vec<SshConfigImportSkip>), AppError> {
+    let mut selected: HashMap<_, _> = selections
+        .into_iter()
+        .map(|v| (v.entry.alias.clone(), v))
+        .collect();
+    let mut aliases = HashMap::new();
+    let mut connections = Vec::new();
+    let mut skipped = Vec::new();
+    let mut names = HashSet::new();
+    for entry in entries {
+        let Some(selection) = selected.remove(&entry.alias) else {
+            continue;
+        };
+        if entry != selection.entry {
+            return Err(AppError::Validation("SSH config 已变化，请重新预览".into()));
+        }
+        let name = selection.name.trim().to_owned();
+        let duplicate = existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name));
+        let reason = if entry.blocked || entry.username.is_empty() || name.is_empty() {
+            Some("invalid")
+        } else if duplicate.is_some_and(|p| {
+            p.host != entry.host || p.port != entry.port || p.username != entry.username
+        }) || !names.insert(name.to_lowercase())
+        {
+            Some("conflict")
+        } else if selection
+            .identity
+            .as_ref()
+            .is_some_and(|key| !entry.identity_files.contains(key))
+            || (!entry.identity_files.is_empty() && selection.identity.is_none())
+        {
+            Some("identity")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skipped.push(SshConfigImportSkip {
+                alias: entry.alias,
+                reason: reason.into(),
+            });
+            continue;
+        }
+        if let Some(saved) = duplicate {
+            skipped.push(SshConfigImportSkip {
+                alias: entry.alias.clone(),
+                reason: "duplicate".into(),
+            });
+            aliases.insert(entry.alias.to_lowercase(), connections.len());
+            connections.push(ExportedConnection {
+                name: saved.name.clone(),
+                host: saved.host.clone(),
+                port: saved.port,
+                username: saved.username.clone(),
+                auth: saved.auth.clone(),
+                private_key_path: saved.private_key_path.clone(),
+                meta: ConnectionMeta::default(),
+            });
+            continue;
+        }
+        aliases.insert(entry.alias.to_lowercase(), connections.len());
+        connections.push(ExportedConnection {
+            name,
+            host: entry.host,
+            port: entry.port,
+            username: entry.username,
+            auth: if selection.identity.is_some() {
+                AuthKind::PrivateKey
+            } else {
+                AuthKind::Password
+            },
+            private_key_path: selection.identity,
+            meta: ConnectionMeta {
+                jump_profile_ids: entry.jumps,
+                host_key_alias: entry.host_key_alias,
+                agent_forward: entry.forward_agent && selection.forward_agent,
+                ..Default::default()
+            },
+        });
+    }
+    if !selected.is_empty() {
+        return Err(AppError::Validation("SSH config 已变化，请重新预览".into()));
+    }
+    // Resolve dependencies before writing anything. Missing references must never become direct routes.
+    for entry in &mut connections {
+        for jump in &mut entry.meta.jump_profile_ids {
+            let index = aliases.get(&jump.to_lowercase()).ok_or_else(|| {
+                AppError::Validation(format!("{} → {}：请一并选择有效跳板", entry.name, jump))
+            })?;
+            *jump = format!("entry:{index}");
+        }
+    }
+    Ok((
+        ConnectionBundle {
+            schema_version: 1,
+            exported_at: 0,
+            connections,
+        },
+        skipped,
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn import_ssh_config(
+    path: Option<String>,
+    selections: Vec<Selection>,
+    state: tauri::State<'_, AppState>,
+) -> Result<SshConfigImportResult, AppError> {
+    let entries = preview_ssh_config(path).await?;
+    let existing = state.store.list()?;
+    let (bundle, skipped) = prepare_import(entries, selections, &existing)?;
+    let imported = crate::save_bundle(bundle, &state)?;
+    Ok(SshConfigImportResult { imported, skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aliases_defaults_includes_and_jump_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        fs::write(
+            dir.path().join("a.conf"),
+            "Host edge\n HostName edge.example\n Port 2222\n",
+        )
+        .unwrap();
+        fs::write(
+            &file,
+            r#"Include *.conf
+Host app-a app-b
+ HostName=%h.example
+ User deploy
+ IdentityFile "~/key with space"
+ ProxyJump ops@edge:2201
+ ForwardAgent no
+Host app-* !app-b
+ Port 2200
+Host *
+ Port 22
+ User fallback
+ IdentityFile ~/.ssh/default
+ ForwardAgent yes
+"#,
+        )
+        .unwrap();
+        let rows = parse(&file).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].host, "app-a.example");
+        assert_eq!(rows[1].port, 2200);
+        assert_eq!(rows[2].port, 22);
+        assert_eq!(rows[2].identity_files.len(), 2);
+        assert!(!rows[2].forward_agent);
+        assert_eq!(rows[3].host, "edge.example");
+        assert_eq!(rows[3].username, "ops");
+        assert_eq!(rows[3].port, 2201);
+        fs::write(&file, "Include config").unwrap();
+        assert!(parse(&file).is_err());
+    }
+
+    #[test]
+    fn external_commands_are_never_evaluated() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        fs::write(&file,"Host a\n ProxyCommand custom-command\nMatch exec echo\n User injected\nHost b\n User actual").unwrap();
+        let rows = parse(&file).unwrap();
+        assert!(rows[0].blocked);
+        assert_ne!(rows[0].username, "injected");
+        assert_eq!(rows[1].username, "actual");
+    }
+}

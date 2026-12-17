@@ -1,7 +1,7 @@
 import { api, dialogs, friendlyError } from "../api.ts";
 import { t } from "../i18n/index.ts";
 import { flushWorkbenchState, getConnectionMeta, state } from "../state.ts";
-import type { AuthKind, Connection, Session } from "../types.ts";
+import type { AuthKind, Connection, ProxyKind, Session } from "../types.ts";
 import { icon } from "../icons.ts";
 import { initSshAuth } from "./sshAuth.ts";
 import { syncSelectUI } from "./selects.ts";
@@ -64,13 +64,21 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
       : "";
     $<HTMLInputElement>('[name="favorite"]').checked = meta.favorite;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = meta.auto_reconnect ?? true;
+    $<HTMLInputElement>('[name="agent_forward"]').checked = meta.agent_forward;
+    $<HTMLSelectElement>('[name="proxy_kind"]').value = meta.proxy?.kind ?? "none";
+    $<HTMLInputElement>('[name="proxy_host"]').value = meta.proxy?.host ?? "";
+    $<HTMLInputElement>('[name="proxy_port"]').value = String(meta.proxy?.port ?? 8080);
+    $<HTMLInputElement>('[name="proxy_username"]').value = meta.proxy?.username ?? "";
     setAuthFieldsVisibility(profileToEdit.auth, true);
   } else {
     $<HTMLInputElement>('[name="port"]').value = "22";
     $<HTMLInputElement>('[name="auth"][value="password"]').checked = true;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = true;
+    $<HTMLSelectElement>('[name="proxy_kind"]').value = "none";
+    $<HTMLInputElement>('[name="proxy_port"]').value = "8080";
     setAuthFieldsVisibility("password", false);
   }
+  $("#proxy-fields").classList.toggle("hidden", $<HTMLSelectElement>('[name="proxy_kind"]').value === "none");
 
   $("#form-error").textContent = "";
   $<HTMLDialogElement>("#connection-dialog").showModal();
@@ -188,6 +196,9 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
   document.querySelectorAll<HTMLInputElement>('[name="auth"]').forEach(input =>
     input.addEventListener("change", () => setAuthFieldsVisibility(input.value as AuthKind, Boolean(editingConnectionId))),
   );
+  $<HTMLSelectElement>('[name="proxy_kind"]').addEventListener("change", event => {
+    $("#proxy-fields").classList.toggle("hidden", (event.currentTarget as HTMLSelectElement).value === "none");
+  });
 
   $("#choose-key").addEventListener("click", async () => {
     const path = await dialogs.pickPrivateKey();
@@ -219,6 +230,31 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
       .split(/[,，]/)
       .map(item => item.trim())
       .filter(Boolean);
+    const existingMeta = editingConnectionId ? getConnectionMeta(editingConnectionId) : null;
+    const proxyKind = String(data.get("proxy_kind") ?? "none");
+    const proxy = proxyKind === "http" || proxyKind === "socks5"
+      ? {
+          kind: proxyKind as ProxyKind,
+          host: String(data.get("proxy_host") ?? "").trim(),
+          port: Number(data.get("proxy_port")),
+          username: String(data.get("proxy_username") ?? "").trim(),
+        }
+      : null;
+    const proxyPassword = (data.get("proxy_password") as string) || null;
+    if (proxy && (!proxy.host || !Number.isInteger(proxy.port) || proxy.port < 1 || proxy.port > 65535)) {
+      $("#form-error").textContent = t("conn.proxyInvalid");
+      submitBtn.disabled = false;
+      return;
+    }
+    if (proxy?.username && !proxyPassword && (
+      !existingMeta?.proxy || existingMeta.proxy.kind !== proxy.kind ||
+      existingMeta.proxy.host !== proxy.host || existingMeta.proxy.port !== proxy.port ||
+      existingMeta.proxy.username !== proxy.username
+    )) {
+      $("#form-error").textContent = t("conn.proxyPasswordRequired");
+      submitBtn.disabled = false;
+      return;
+    }
     const hostKeyAlias = String(data.get("host_key_alias") ?? "").trim() || null;
 
     try {
@@ -241,9 +277,13 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
         connect_timeout_secs:
           Number.isFinite(timeoutRaw) && timeoutRaw >= 3 ? Math.min(120, timeoutRaw) : null,
         auto_reconnect: $<HTMLInputElement>('[name="auto_reconnect"]').checked,
+        agent_forward: data.has("agent_forward"),
+        proxy,
         jump_profile_ids: [...jumpIds],
         host_key_alias: hostKeyAlias,
       };
+      if (proxy?.username && proxyPassword) await api.saveProxyPassword(profile.id, proxyPassword);
+      else if (!proxy?.username && existingMeta?.proxy?.username) await api.saveProxyPassword(profile.id, null);
       await flushWorkbenchState(true);
       state.connections.set(profile.id, profile);
       callbacks.onConnectionSaved();

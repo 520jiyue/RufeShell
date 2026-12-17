@@ -33,6 +33,7 @@ export function mountShell(): void {
             <span data-i18n="sidebar.servers">服务器列表</span>
             <div class="sidebar-heading-actions">
               <button id="import-connections" class="icon-button" type="button" data-i18n-title="sidebar.import" title="导入连接配置">${icon("upload")}</button>
+              <button id="import-ssh-config" class="icon-button" type="button" data-i18n-title="sidebar.importSshConfig" title="导入 SSH 配置">${icon("key")}</button>
               <button id="export-connections" class="icon-button" type="button" data-i18n-title="sidebar.export" title="导出连接配置（不含密码）">${icon("download")}</button>
               <button id="add-connection" class="icon-button accent-subtle" type="button" data-i18n-title="sidebar.newConn" title="新建连接 (Ctrl+N)">${icon("plus")}</button>
             </div>
@@ -420,6 +421,15 @@ export function mountShell(): void {
             <input name="private_key_passphrase" type="password" data-i18n-placeholder="conn.keyPassphrasePlaceholder" placeholder="若私钥未加密可留空" autocomplete="new-password" />
           </label>
         </div>
+        <details class="connection-routing">
+          <summary data-i18n="conn.routing">连接路由与 Agent</summary>
+          <label class="check-pill"><input name="agent_forward" type="checkbox" /><span data-i18n="conn.agentForward">允许远端使用本机 SSH Agent</span></label>
+          <label><span data-i18n="conn.proxy">上游代理</span><select name="proxy_kind"><option value="none" data-i18n="conn.proxyNone">不使用代理</option><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select></label>
+          <div id="proxy-fields" class="hidden">
+            <div class="form-row"><label class="host-field"><span data-i18n="conn.proxyHost">代理主机</span><input name="proxy_host" /></label><label class="port-field"><span data-i18n="conn.proxyPort">端口</span><input name="proxy_port" type="number" min="1" max="65535" value="8080" /></label></div>
+            <div class="form-row"><label class="host-field"><span data-i18n="conn.proxyUser">代理用户名（可选）</span><input name="proxy_username" autocomplete="username" /></label><label class="host-field"><span data-i18n="conn.proxyPassword">代理密码</span><input name="proxy_password" type="password" autocomplete="new-password" /></label></div>
+          </div>
+        </details>
         <div class="inline-checks">
           <label class="check-pill"><input name="favorite" type="checkbox" /><span data-i18n="conn.favorite">★ 设为收藏服务器</span></label>
           <label class="check-pill"><input name="auto_reconnect" type="checkbox" checked /><span data-i18n="conn.autoReconnect">断线自动重连</span></label>

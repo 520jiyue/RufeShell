@@ -29,6 +29,8 @@ export function defaultConnectionMeta(): ConnectionMeta {
     auto_reconnect: null,
     jump_profile_ids: [],
     host_key_alias: null,
+    agent_forward: false,
+    proxy: null,
   };
 }
 

@@ -219,10 +219,26 @@ pub struct ConnectionMeta {
     pub sort_order: i64,
     pub connect_timeout_secs: Option<u64>,
     pub auto_reconnect: Option<bool>,
-    /// Connection profile ids used as ordered SSH jump hosts.
-    /// The final target remains the owning connection profile.
+    #[serde(default)]
     pub jump_profile_ids: Vec<String>,
+    #[serde(default)]
     pub host_key_alias: Option<String>,
+    #[serde(default)]
+    pub agent_forward: bool,
+    #[serde(default)]
+    pub proxy: Option<crate::proxy::ProxyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SshConfigImportResult {
+    pub imported: usize,
+    pub skipped: Vec<SshConfigImportSkip>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SshConfigImportSkip {
+    pub alias: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
