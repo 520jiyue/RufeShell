@@ -278,5 +278,5 @@ initShortcuts({
 try {
   await loadConnections();
 } catch (error) {
-  notify(String(error), true);
+  notify(friendlyError(error), true);
 }

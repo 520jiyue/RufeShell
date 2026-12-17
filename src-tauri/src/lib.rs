@@ -455,7 +455,7 @@ async fn connect_saved(
     let host_key = state
         .host_keys
         .get(&profile.host, profile.port)
-        .ok_or_else(|| AppError::Validation("首次连接需要确认服务器身份".into()))?;
+        .ok_or(AppError::HostKeyUnknown)?;
     let secret = resolve_saved_secret(&profile_id, &profile.auth)?;
     let session_id = state
         .sessions

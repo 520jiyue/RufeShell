@@ -734,6 +734,19 @@ export const zhCN = {
   "dialog.filterJson": "JSON 配置",
   "dialog.filterLogs": "日志文件",
   "dialog.filterAll": "所有文件",
+
+  // Structured Backend Errors
+  "err.passwordRequired": "此连接尚未保存登录密码，请输入密码后继续",
+  "err.passphraseRequired": "此私钥已加密，请输入私钥口令后继续",
+  "err.passphraseInvalid": "私钥口令不正确，请重新输入",
+  "err.authFailed": "用户名或密码不正确，请重新输入",
+  "err.hostKeyUnknown": "首次连接需要确认服务器身份",
+  "err.sessionNotFound": "会话不存在或已关闭",
+  "err.storage": "本地存储错误：{detail}",
+  "err.credential": "凭据错误：{detail}",
+  "err.ssh": "SSH 错误：{detail}",
+  "err.sftp": "SFTP 错误：{detail}",
+  "err.io": "本地文件错误：{detail}",
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;
