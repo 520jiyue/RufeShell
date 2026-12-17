@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -6,7 +6,7 @@ import { t } from "./i18n/index.ts";
 import type {
   AppErrorCode,
   AppErrorPayload,
-  AuthKind,
+  AuthChallenge,
   ConflictPolicy,
   Connection,
   ConnectionDraft,
@@ -17,7 +17,6 @@ import type {
   FileDiffEntry,
   ForwardRuleDraft,
   ForwardRuleInfo,
-  HostKey,
   ListeningPort,
   LocalEntry,
   LocalShellKind,
@@ -44,6 +43,10 @@ const APP_ERROR_CODES = new Set<AppErrorCode>([
   "passphrase_invalid",
   "authentication_failed",
   "host_key_unknown",
+  "connection_cancelled",
+  "challenge_expired",
+  "invalid_route",
+  "interactive_failed",
   "host_key_confirmation",
   "ssh",
   "sftp",
@@ -83,10 +86,6 @@ export function getErrorCode(error: unknown): AppErrorCode | null {
   return parseAppError(error)?.code ?? null;
 }
 
-export function isHostKeyUnknownError(error: unknown): boolean {
-  return getErrorCode(error) === "host_key_unknown";
-}
-
 export function friendlyError(error: unknown): string {
   const parsed = parseAppError(error);
   if (parsed) {
@@ -102,6 +101,14 @@ export function friendlyError(error: unknown): string {
         return t("err.authFailed");
       case "host_key_unknown":
         return t("err.hostKeyUnknown");
+      case "connection_cancelled":
+        return t("err.connectionCancelled");
+      case "challenge_expired":
+        return t("err.challengeExpired");
+      case "invalid_route":
+        return t("err.invalidRoute");
+      case "interactive_failed":
+        return t("err.interactiveFailed");
       case "session_not_found":
         return t("err.sessionNotFound");
       case "storage":
@@ -123,15 +130,6 @@ export function friendlyError(error: unknown): string {
     return error.message;
   }
   return String(error);
-}
-
-export function isCredentialPromptError(auth: AuthKind, error: unknown): boolean {
-  const code = getErrorCode(error);
-  if (!code) return false;
-  if (auth === "private_key") {
-    return code === "passphrase_required" || code === "passphrase_invalid";
-  }
-  return code === "password_required" || code === "authentication_failed";
 }
 
 export const api = {
@@ -157,17 +155,11 @@ export const api = {
     invoke<void>("save_workbench_state", { workbenchState }),
   saveTextLog: (path: string, content: string) =>
     invoke<number>("save_text_log", { path, content }),
-  discoverHostKey: (profileId: string) =>
-    invoke<HostKey>("discover_host_key", { profileId }),
-  connect: (params: {
-    profileId: string;
-    hostKey: string;
-    remember: boolean;
-    password: string | null;
-    savePassword: boolean;
-  }) => invoke<string>("connect", params),
-  connectSaved: (profileId: string, timeoutSecs?: number | null) =>
-    invoke<string>("connect_saved", { profileId, timeoutSecs: timeoutSecs ?? null }),
+  connectSaved: (profileId: string, timeoutSecs: number, attemptId: string, onPrompt: (message: AuthChallenge) => void) =>
+    invoke<string>("connect_saved", { profileId, timeoutSecs, attemptId, challenges: new Channel(onPrompt) }),
+  answerAuthChallenge: (attemptId: string, challengeId: string, responses: string[], remember: boolean) =>
+    invoke<void>("answer_auth_challenge", { attemptId, challengeId, reply: { responses, remember } }),
+  cancelConnection: (attemptId: string) => invoke<void>("cancel_connection", { attemptId }),
   isElevated: () => invoke<boolean>("is_elevated"),
   elevationStatus: () => invoke<ElevationStatus>("elevation_status"),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),

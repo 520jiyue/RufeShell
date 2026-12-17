@@ -1,7 +1,8 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { api, friendlyError, onSessionEvent, onSessionWarning } from "../api.ts";
+import { connectSsh } from "./sshAuth.ts";
+import { api, friendlyError, getErrorCode, onSessionEvent, onSessionWarning } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
@@ -589,20 +590,25 @@ function cancelAutoReconnect(session: Session): void {
 async function performReconnect(session: Session): Promise<void> {
   if (session.kind === "local" || session.manualClose || !state.sessions.has(session.id)) return;
 
+  if (session.reconnectController || session.status !== "closed") return;
   const oldId = session.id;
-  const timeout =
-    getConnectionMeta(session.profile.id).connect_timeout_secs ??
-    state.workbench.settings.connect_timeout_secs;
-
+  const controller = new AbortController();
+  session.reconnectController = controller;
+  const profile = state.connections.get(session.profile.id) ?? session.profile;
   session.status = "connecting";
-  updateSessionBadge("connecting");
+  if (state.activeId === oldId) updateSessionBadge("connecting");
   renderTabs();
   if (state.activeId === session.id) {
     $("#reconnect-status-text").textContent = t("reconnect.reconnecting");
   }
 
   try {
-    const newId = await api.connectSaved(session.profile.id, timeout);
+    const newId = await connectSsh(profile, controller.signal);
+    if (controller.signal.aborted || state.sessions.get(oldId) !== session) {
+      await api.disconnect(newId).catch(() => undefined);
+      return;
+    }
+    session.profile = profile;
     state.sessions.delete(oldId);
     const oldCpu = state.cpuHistory.get(oldId);
     if (oldCpu) {
@@ -649,10 +655,21 @@ async function performReconnect(session: Session): Promise<void> {
     onSessionsChange();
     notify(t("reconnect.notifySuccess", { name: session.profile.name }));
   } catch (error) {
+    if (state.sessions.get(oldId) !== session) return;
     session.status = "closed";
+    const code = getErrorCode(error);
     const msg = friendlyError(error);
     session.terminal.write(`\r\n\x1b[31m${t("reconnect.termFail", { msg })}\x1b[0m\r\n`);
-    scheduleAutoReconnect(session);
+    if (controller.signal.aborted || (code && !["ssh", "io"].includes(code))) {
+      cancelAutoReconnect(session);
+      updateReconnectUI(session);
+      if (state.activeId === oldId) updateSessionBadge("closed");
+    } else {
+      scheduleAutoReconnect(session);
+    }
+    renderTabs();
+  } finally {
+    session.reconnectController = undefined;
   }
 }
 
@@ -704,10 +721,11 @@ export async function disconnectSession(id: string): Promise<void> {
 
   session.manualClose = true;
   checkBroadcast();
+  session.reconnectController?.abort();
   cancelAutoReconnect(session);
 
   try {
-    if (session.status !== "closed") {
+    if (session.status !== "closed" && !session.reconnectController) {
       await api.disconnect(id);
     }
   } catch (error) {
@@ -830,6 +848,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
     const session = getActiveSession();
     if (!session) return;
     session.manualClose = true;
+    session.reconnectController?.abort();
     cancelAutoReconnect(session);
     updateReconnectUI(session);
     notify(t("reconnect.stopped"));
@@ -884,6 +903,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
       return;
     }
 
+    if (session.reconnectController && payload.status === "closed") return;
     session.status = payload.status;
     if (payload.status === "connected" && session.kind === "ssh" && !session.isDockerExec) {
       requestAnimationFrame(() => syncTerminalSize(session));

@@ -19,7 +19,6 @@ import { initDualFilesUI } from "./ui/dualFiles.ts";
 import { initOpsUI, setDockerExecHandler } from "./ui/ops.ts";
 import {
   activateSessionByIndex,
-  createSession,
   cycleSessionTab,
   disconnectSession,
   initSessions,
@@ -222,7 +221,6 @@ onLanguageChange(() => void api.syncTrayLanguage(getLanguage()).catch(() => unde
 
 initDialogs({
   onConnectionSaved: renderConnections,
-  onSessionConnected: (sessionId, profile) => createSession(sessionId, profile),
 });
 
 setHistorySendHandler(sendCommandToSession);

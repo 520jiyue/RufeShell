@@ -19,6 +19,14 @@ pub enum AppError {
     AuthenticationFailed,
     #[error("首次连接需要确认服务器身份")]
     HostKeyUnknown,
+    #[error("已取消连接")]
+    ConnectionCancelled,
+    #[error("等待认证超时")]
+    ChallengeExpired,
+    #[error("跳板路径无效，请检查重复、循环、缺失的连接及总跳数（最多 8 跳）")]
+    InvalidRoute,
+    #[error("交互式认证失败")]
+    InteractiveFailed,
     #[error("SSH 错误：{0}")]
     Ssh(String),
     #[error("SFTP 错误：{0}")]
@@ -42,6 +50,10 @@ impl AppError {
             Self::PassphraseInvalid => "passphrase_invalid",
             Self::AuthenticationFailed => "authentication_failed",
             Self::HostKeyUnknown => "host_key_unknown",
+            Self::ConnectionCancelled => "connection_cancelled",
+            Self::ChallengeExpired => "challenge_expired",
+            Self::InvalidRoute => "invalid_route",
+            Self::InteractiveFailed => "interactive_failed",
             Self::Ssh(_) => "ssh",
             Self::Sftp(_) => "sftp",
             Self::SessionNotFound => "session_not_found",
@@ -124,6 +136,7 @@ impl From<std::io::Error> for AppError {
 pub enum AuthKind {
     Password,
     PrivateKey,
+    KeyboardInteractive,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
