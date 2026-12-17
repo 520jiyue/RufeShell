@@ -4,6 +4,8 @@ mod forwarding;
 mod host_keys;
 mod local_pty;
 mod ops;
+pub mod proxy;
+mod ssh_config;
 pub mod sessions;
 mod single_instance;
 mod store;
@@ -1352,6 +1354,7 @@ pub fn run() {
             delete_connection,
             export_connections,
             import_connections,
+            ssh_config::preview_ssh_config,
             load_workbench_state,
             save_workbench_state,
             save_text_log,

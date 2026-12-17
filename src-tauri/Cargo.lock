@@ -9,6 +9,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "glob",
  "keyring",
  "rand 0.10.4",
  "rand_core 0.10.1",
