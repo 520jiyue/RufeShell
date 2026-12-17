@@ -362,7 +362,7 @@ export function mountShell(): void {
         <span id="global-status" data-i18n="common.ready">就绪</span>
         <div class="statusbar-right">
           <button id="transfer-status-pill" type="button" class="transfer-status-pill" data-i18n="transfers.pillIdle">传输队列</button>
-          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.4</button>
+          <button id="update-status-pill" type="button" class="update-status-pill">v1.3.5</button>
           <span>RufeShell</span>
         </div>
       </footer>
@@ -879,12 +879,12 @@ export function mountShell(): void {
           <div class="updater-version-row">
             <div class="updater-ver-chip">
               <span data-i18n="updater.currentLabel">当前版本</span>
-              <strong id="updater-current-ver">v1.3.4</strong>
+              <strong id="updater-current-ver">v1.3.5</strong>
             </div>
             <span class="updater-ver-arrow">→</span>
             <div class="updater-ver-chip is-latest">
               <span data-i18n="updater.latestLabel">最新版本</span>
-              <strong id="updater-latest-ver">v1.3.4</strong>
+              <strong id="updater-latest-ver">v1.3.5</strong>
             </div>
           </div>
           <div id="updater-status-box" class="updater-status-box is-info"></div>

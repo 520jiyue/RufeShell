@@ -12,7 +12,10 @@ use std::{
 use russh_sftp::protocol::OpenFlags;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::Semaphore,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -24,6 +27,7 @@ use crate::{
 
 const CHUNK_SIZE: usize = 64 * 1024;
 const PART_SUFFIX: &str = ".fps.part";
+const MAX_CONCURRENT_TRANSFERS: usize = 4;
 
 struct TransferRuntime {
     task: StdMutex<TransferTask>,
@@ -41,6 +45,7 @@ impl TransferRuntime {
 pub struct TransferManager {
     tasks: StdMutex<HashMap<String, Arc<TransferRuntime>>>,
     order: StdMutex<Vec<String>>,
+    semaphore: Arc<Semaphore>,
 }
 
 impl Default for TransferManager {
@@ -54,6 +59,7 @@ impl TransferManager {
         Self {
             tasks: StdMutex::new(HashMap::new()),
             order: StdMutex::new(Vec::new()),
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSFERS)),
         }
     }
 
@@ -200,7 +206,8 @@ impl TransferManager {
         self.order.lock().expect("传输顺序锁").push(id);
 
         emit_task(&app, &runtime);
-        tokio::spawn(run_transfer(app, sessions, runtime));
+        let semaphore = self.semaphore.clone();
+        tauri::async_runtime::spawn(run_transfer(app, sessions, runtime, semaphore));
         Ok(task)
     }
 
@@ -322,7 +329,8 @@ impl TransferManager {
                 guard.conflict_policy = ConflictPolicy::Resume;
             }
             emit_task(&app, &rt);
-            tokio::spawn(run_transfer(app, sessions, rt.clone()));
+            let semaphore = self.semaphore.clone();
+            tauri::async_runtime::spawn(run_transfer(app, sessions, rt.clone(), semaphore));
         }
         Ok(rt.snapshot())
     }
@@ -409,7 +417,31 @@ async fn run_transfer(
     app: AppHandle,
     sessions: Arc<SessionManager>,
     rt: Arc<TransferRuntime>,
+    semaphore: Arc<Semaphore>,
 ) {
+    let _permit = loop {
+        if rt.cancelled.load(Ordering::Relaxed) {
+            rt.task.lock().expect("传输任务锁").status = TransferStatus::Cancelled;
+            emit_task(&app, &rt);
+            return;
+        }
+        if rt.paused.load(Ordering::Relaxed) {
+            rt.task.lock().expect("传输任务锁").status = TransferStatus::Paused;
+            emit_task(&app, &rt);
+            return;
+        }
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            semaphore.acquire(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => break permit,
+            Ok(Err(_)) => return,
+            Err(_) => continue,
+        }
+    };
+
     {
         let mut guard = rt.task.lock().expect("传输任务锁");
         guard.status = TransferStatus::Running;
@@ -514,6 +546,7 @@ async fn execute_upload(
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
+    let mut emitted_progress = false;
     let mut buf = vec![0u8; CHUNK_SIZE];
 
     loop {
@@ -534,12 +567,16 @@ async fn execute_upload(
         remote_file.write_all(&buf[..n]).await?;
         transferred += n as u64;
 
-        if last_emit.elapsed().as_millis() >= 120 {
+        if !emitted_progress || last_emit.elapsed().as_millis() >= 120 {
             update_progress(rt, transferred, total, resume_offset, started);
             emit_task(app, rt);
+            emitted_progress = true;
             last_emit = Instant::now();
         }
     }
+
+    update_progress(rt, transferred, total, resume_offset, started);
+    emit_task(app, rt);
 
     remote_file.close().await?;
 
@@ -628,6 +665,7 @@ async fn execute_download(
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
+    let mut emitted_progress = false;
     let mut buf = vec![0u8; CHUNK_SIZE];
 
     loop {
@@ -649,12 +687,16 @@ async fn execute_download(
         local_file.write_all(&buf[..n]).await?;
         transferred += n as u64;
 
-        if last_emit.elapsed().as_millis() >= 120 {
+        if !emitted_progress || last_emit.elapsed().as_millis() >= 120 {
             update_progress(rt, transferred, total, resume_offset, started);
             emit_task(app, rt);
+            emitted_progress = true;
             last_emit = Instant::now();
         }
     }
+
+    update_progress(rt, transferred, total, resume_offset, started);
+    emit_task(app, rt);
 
     local_file.flush().await?;
     drop(local_file);

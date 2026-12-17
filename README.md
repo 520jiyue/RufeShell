@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/xterm.js-6.0-111827?style=flat-square" alt="xterm.js" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Version-1.3.4-10B981?style=flat-square" alt="Version 1.3.4" />
+  <img src="https://img.shields.io/badge/Version-1.3.5-10B981?style=flat-square" alt="Version 1.3.5" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -33,7 +33,8 @@
   <a href="#快捷键一览">快捷键</a> ·
   <a href="#源码构建">源码构建</a> ·
   <a href="#项目结构">项目结构</a> ·
-  <a href="#安全与数据存储">安全说明</a>
+  <a href="#安全与数据存储">安全说明</a> ·
+  <a href="./CHANGELOG.md">更新日志</a>
 </p>
 
 ```powershell
@@ -128,7 +129,7 @@ npm run tauri dev
 
 - **完整右键操作**：新建文件 / 目录、重命名、删除二次确认、复制路径、权限查看与 `chmod` 修改。
 - **安全在线文本编辑**：支持 1 MB 以内 UTF-8 文本快速编辑，自动拦截二进制文件，保存前可自动创建 `.bak` 远端备份。
-- **传输任务队列**：实时显示传输速度、进度、预计剩余时间与错误信息；支持暂停、恢复、取消、失败重试、大文件断点续传、同名冲突策略及 SHA-256 校验。
+- **传输任务队列**：内置 4 并发队列限流与 2 秒滑动吞吐计算，实时准确显示传输速度、进度、预计剩余时间与错误信息；支持暂停、恢复、取消、失败重试、大文件断点续传、同名冲突策略及 SHA-256 校验。
 - **目录传输与拖拽上传**：连接后默认定位到远端用户主目录，支持整个目录递归上传 / 下载，支持从本地直接拖入单个或多个文件与文件夹混合上传。
 - **本地与远程双栏对照**：支持双栏浏览、快捷路径跳转、差异比对与按需批量同步。
 

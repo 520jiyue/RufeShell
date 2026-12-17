@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/xterm.js-6.0-111827?style=flat-square" alt="xterm.js" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Version-1.3.4-10B981?style=flat-square" alt="Version 1.3.4" />
+  <img src="https://img.shields.io/badge/Version-1.3.5-10B981?style=flat-square" alt="Version 1.3.5" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -33,7 +33,8 @@
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#build-from-source">Build from Source</a> ·
   <a href="#project-structure">Architecture</a> ·
-  <a href="#security--storage">Security</a>
+  <a href="#security--storage">Security</a> ·
+  <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 ```powershell
@@ -128,7 +129,7 @@ Click any module below to expand full capabilities:
 
 - **Full Context Menu**: Create file/folder, rename, two-step delete confirmation, copy path, and inspect/update Linux `chmod` permissions.
 - **Safe Remote Text Editor**: View and edit UTF-8 files up to 1 MB with binary file protection and optional automatic `.bak` backup before saving.
-- **Transfer Queue**: Live speed, progress, ETA, pause/resume/cancel/retry controls, large-file resume, conflict resolution prompts, and optional SHA-256 integrity verification.
+- **Transfer Queue**: 4-way concurrent queue throttling with rolling throughput calculation for accurate live speed, progress, ETA, pause/resume/cancel/retry controls, large-file resume, conflict resolution prompts, and optional SHA-256 integrity verification.
 - **Directory Transfers & Drag-and-Drop**: Automatically resolves the remote user's SFTP home directory on connect, and supports recursive folder transfers plus mixed file-and-folder drag-and-drop uploads.
 - **Dual-Pane Browser & Diff**: Side-by-side local vs. remote comparison with quick paths and on-demand batch sync.
 
