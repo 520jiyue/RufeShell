@@ -277,6 +277,9 @@ fn duplicate_connection(
     state.store.upsert(copy.clone())?;
     let mut wb = state.workbench.load()?;
     if let Some(meta) = wb.connection_meta.get(&source.id).cloned() {
+        if meta.proxy.is_some() {
+            credentials::copy(&format!("proxy:{}", source.id), &format!("proxy:{}", copy.id))?;
+        }
         wb.connection_meta.insert(copy.id.clone(), meta);
         state.workbench.save(wb)?;
     }
@@ -290,7 +293,18 @@ fn delete_connection(id: String, state: State<'_, AppState>) -> Result<(), AppEr
     if wb.connection_meta.remove(&id).is_some() {
         state.workbench.save(wb)?;
     }
+    credentials::delete(&format!("proxy:{id}"))?;
     credentials::delete(&id)
+}
+
+#[tauri::command]
+fn save_proxy_password(profile_id: String, password: Option<String>, state: State<'_, AppState>) -> Result<(), AppError> {
+    state.store.get(&profile_id)?;
+    let credential_id = format!("proxy:{profile_id}");
+    match password.filter(|value| !value.is_empty()) {
+        Some(secret) => credentials::save(&credential_id, &secret),
+        None => credentials::delete(&credential_id),
+    }
 }
 
 #[tauri::command]
@@ -1352,8 +1366,10 @@ pub fn run() {
             update_connection,
             duplicate_connection,
             delete_connection,
+            save_proxy_password,
             export_connections,
             import_connections,
+            ssh_config::import_ssh_config,
             ssh_config::preview_ssh_config,
             load_workbench_state,
             save_workbench_state,

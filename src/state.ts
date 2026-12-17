@@ -28,6 +28,10 @@ export function defaultConnectionMeta(): ConnectionMeta {
     sort_order: 0,
     connect_timeout_secs: null,
     auto_reconnect: null,
+    jump_profile_ids: [],
+    host_key_alias: null,
+    agent_forward: false,
+    proxy: null,
   };
 }
 

@@ -1,4 +1,8 @@
-use crate::domain::AppError;
+use crate::domain::{
+    AppError, AuthKind, ConnectionBundle, ConnectionMeta, ConnectionProfile, ExportedConnection,
+    SshConfigImportResult, SshConfigImportSkip,
+};
+use crate::AppState;
 use glob::{MatchOptions, Pattern};
 use serde::Serialize;
 use std::{
@@ -7,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, serde::Deserialize)]
 pub struct SshConfigEntry {
     pub alias: String,
     pub host: String,
@@ -322,6 +326,132 @@ pub async fn preview_ssh_config(path: Option<String>) -> Result<Vec<SshConfigEnt
     tokio::task::spawn_blocking(move || parse(&path))
         .await
         .map_err(|err| AppError::Io(err.to_string()))?
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Selection {
+    entry: SshConfigEntry,
+    name: String,
+    identity: Option<String>,
+    forward_agent: bool,
+}
+
+fn prepare_import(
+    entries: Vec<SshConfigEntry>,
+    selections: Vec<Selection>,
+    existing: &[ConnectionProfile],
+) -> Result<(ConnectionBundle, Vec<SshConfigImportSkip>), AppError> {
+    let mut selected: HashMap<_, _> = selections
+        .into_iter()
+        .map(|v| (v.entry.alias.clone(), v))
+        .collect();
+    let mut aliases = HashMap::new();
+    let mut connections = Vec::new();
+    let mut skipped = Vec::new();
+    let mut names = HashSet::new();
+    for entry in entries {
+        let Some(selection) = selected.remove(&entry.alias) else {
+            continue;
+        };
+        if entry != selection.entry {
+            return Err(AppError::Validation("SSH config 已变化，请重新预览".into()));
+        }
+        let name = selection.name.trim().to_owned();
+        let duplicate = existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name));
+        let reason = if entry.blocked || entry.username.is_empty() || name.is_empty() {
+            Some("invalid")
+        } else if duplicate.is_some_and(|p| {
+            p.host != entry.host || p.port != entry.port || p.username != entry.username
+        }) || !names.insert(name.to_lowercase())
+        {
+            Some("conflict")
+        } else if selection
+            .identity
+            .as_ref()
+            .is_some_and(|key| !entry.identity_files.contains(key))
+            || (!entry.identity_files.is_empty() && selection.identity.is_none())
+        {
+            Some("identity")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skipped.push(SshConfigImportSkip {
+                alias: entry.alias,
+                reason: reason.into(),
+            });
+            continue;
+        }
+        if let Some(saved) = duplicate {
+            skipped.push(SshConfigImportSkip {
+                alias: entry.alias.clone(),
+                reason: "duplicate".into(),
+            });
+            aliases.insert(entry.alias.to_lowercase(), connections.len());
+            connections.push(ExportedConnection {
+                name: saved.name.clone(),
+                host: saved.host.clone(),
+                port: saved.port,
+                username: saved.username.clone(),
+                auth: saved.auth.clone(),
+                private_key_path: saved.private_key_path.clone(),
+                meta: ConnectionMeta::default(),
+            });
+            continue;
+        }
+        aliases.insert(entry.alias.to_lowercase(), connections.len());
+        connections.push(ExportedConnection {
+            name,
+            host: entry.host,
+            port: entry.port,
+            username: entry.username,
+            auth: if selection.identity.is_some() {
+                AuthKind::PrivateKey
+            } else {
+                AuthKind::Password
+            },
+            private_key_path: selection.identity,
+            meta: ConnectionMeta {
+                jump_profile_ids: entry.jumps,
+                host_key_alias: entry.host_key_alias,
+                agent_forward: entry.forward_agent && selection.forward_agent,
+                ..Default::default()
+            },
+        });
+    }
+    if !selected.is_empty() {
+        return Err(AppError::Validation("SSH config 已变化，请重新预览".into()));
+    }
+    // Resolve dependencies before writing anything. Missing references must never become direct routes.
+    for entry in &mut connections {
+        for jump in &mut entry.meta.jump_profile_ids {
+            let index = aliases.get(&jump.to_lowercase()).ok_or_else(|| {
+                AppError::Validation(format!("{} → {}：请一并选择有效跳板", entry.name, jump))
+            })?;
+            *jump = format!("entry:{index}");
+        }
+    }
+    Ok((
+        ConnectionBundle {
+            schema_version: 1,
+            exported_at: 0,
+            connections,
+        },
+        skipped,
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn import_ssh_config(
+    path: Option<String>,
+    selections: Vec<Selection>,
+    state: tauri::State<'_, AppState>,
+) -> Result<SshConfigImportResult, AppError> {
+    let entries = preview_ssh_config(path).await?;
+    let existing = state.store.list()?;
+    let (bundle, skipped) = prepare_import(entries, selections, &existing)?;
+    let imported = crate::save_bundle(bundle, &state)?;
+    Ok(SshConfigImportResult { imported, skipped })
 }
 
 #[cfg(test)]

@@ -51,6 +51,37 @@ export interface ConnectionMeta {
   sort_order: number;
   connect_timeout_secs: number | null;
   auto_reconnect: boolean | null;
+  jump_profile_ids: string[];
+  host_key_alias: string | null;
+  agent_forward: boolean;
+  proxy: ProxyConfig | null;
+}
+
+export type ProxyKind = "http" | "socks5";
+
+export interface ProxyConfig {
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username: string;
+}
+
+export interface SshConfigImportResult {
+  imported: number;
+  skipped: { alias: string; reason: "invalid" | "duplicate" | "conflict" | "identity" }[];
+}
+
+export interface SshConfigEntry {
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  identity_files: string[];
+  jumps: string[];
+  forward_agent: boolean;
+  host_key_alias: string | null;
+  warnings: string[];
+  blocked: boolean;
 }
 
 export type ConnectionSortMode = "favorite" | "name" | "group" | "recent";
