@@ -2,8 +2,7 @@ import {
   api,
   dialogs,
   friendlyError,
-  isCredentialPromptError,
-  isHostKeyUnknownError,
+  getErrorCode,
 } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
@@ -23,7 +22,8 @@ import type {
   Status,
 } from "../types.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
-import { openConnectionDialog, startConnectionWithConfirmation } from "./dialogs.ts";
+import { openConnectionDialog } from "./dialogs.ts";
+import { connectSsh } from "./sshAuth.ts";
 import { createSession, openLocalTerminalSession } from "./sessions.ts";
 
 function getProfileSessionStatus(profileId: string): Status | null {
@@ -91,7 +91,7 @@ function renderWelcomeRecents(): void {
                 <strong>${meta.favorite ? "★ " : ""}${escapeHtml(profile.name)}</strong>
                 <small>${escapeHtml(profile.username)}@${escapeHtml(profile.host)}:${profile.port}</small>
               </span>
-              <span class="auth-chip">${profile.auth === "private_key" ? t("welcome.authKey") : t("welcome.authPwd")}</span>
+              <span class="auth-chip">${profile.auth === "keyboard_interactive" ? t("conn.authInteractive") : profile.auth === "private_key" ? t("welcome.authKey") : t("welcome.authPwd")}</span>
             </button>
           `;
         })
@@ -154,7 +154,7 @@ export function renderConnections(): void {
       const badge = liveStatus
         ? `<span class="connection-live-dot ${liveStatus}" title="${escapeHtml(t("sidebar.liveSession"))}"></span>`
         : "";
-      const authTag = profile.auth === "private_key" ? "KEY" : "PWD";
+      const authTag = profile.auth === "private_key" ? "KEY" : profile.auth === "keyboard_interactive" ? "KBI" : "PWD";
       const tagsHtml = [
         meta.group ? `<span class="conn-group-badge">${escapeHtml(meta.group)}</span>` : "",
         ...meta.tags.slice(0, 2).map(tag => `<span class="conn-tag-badge">${escapeHtml(tag)}</span>`),
@@ -193,29 +193,15 @@ async function startConnection(profile: Connection): Promise<void> {
   const card = document.querySelector<HTMLElement>(`[data-profile="${profile.id}"]`);
   card?.classList.add("connecting-card");
 
-  let fallbackError: unknown = null;
-  let needsConfirmation = false;
-
   try {
-    const timeout =
-      getConnectionMeta(profile.id).connect_timeout_secs ??
-      state.workbench.settings.connect_timeout_secs;
-    const id = await api.connectSaved(profile.id, timeout);
+    const id = await connectSsh(profile);
     createSession(id, profile);
     notify(t("sidebar.quickConnected"));
-    return;
   } catch (error) {
-    needsConfirmation = true;
-    if (!isHostKeyUnknownError(error) && isCredentialPromptError(profile.auth, error)) {
-      fallbackError = error;
-    }
+    if (getErrorCode(error) !== "connection_cancelled") notify(friendlyError(error), true);
   } finally {
     state.connecting = false;
     card?.classList.remove("connecting-card");
-  }
-
-  if (needsConfirmation) {
-    await startConnectionWithConfirmation(profile, fallbackError);
   }
 }
 

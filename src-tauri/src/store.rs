@@ -78,6 +78,12 @@ impl Store {
         })
     }
 
+    pub fn insert_all(&self, profiles: Vec<ConnectionProfile>) -> Result<(), AppError> {
+        let mut connections = self.list()?;
+        connections.extend(profiles);
+        self.write(&Database { schema_version: SCHEMA_VERSION, connections })
+    }
+
     pub fn delete(&self, id: &str) -> Result<(), AppError> {
         let mut connections = self.list()?;
         connections.retain(|profile| profile.id != id);

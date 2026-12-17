@@ -14,18 +14,16 @@ use std::sync::Arc;
 use domain::{
     AppError, ConflictPolicy, ConnectionBundle, ConnectionDraft, DockerComposeProject,
     DockerContainer, DockerImage, ExportedConnection, FileDiffEntry, ForwardRuleDraft,
-    ForwardRuleInfo, HostKeyInfo, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
+    ForwardRuleInfo, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
     RemoteEntry, SystemMetrics, SystemdUnit, TransferConflict, TransferDirection, TransferTask,
     WorkbenchState,
 };
 pub use domain::{AuthKind, ConnectionProfile};
 use forwarding::ForwardManager;
-use host_keys::HostKeyStore;
+pub use host_keys::HostKeyStore;
 use local_pty::LocalPtyManager;
-pub use sessions::{
-    discover_host_key as discover_remote_host_key, host_key_fingerprint, SessionEvent,
-    SessionManager,
-};
+pub use sessions::{discover_host_key as discover_remote_host_key, host_key_fingerprint, SessionEvent, SessionManager};
+use sessions::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop};
 use store::{Store, WorkbenchStore};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -197,7 +195,8 @@ fn setup_system_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
 struct AppState {
     store: Store,
     workbench: WorkbenchStore,
-    host_keys: HostKeyStore,
+    host_keys: Arc<HostKeyStore>,
+    attempts: std::sync::Mutex<std::collections::HashMap<String, Arc<ConnectionAttempt>>>,
     sessions: Arc<SessionManager>,
     local_pty: LocalPtyManager,
     transfers: TransferManager,
@@ -218,8 +217,9 @@ fn save_connection(
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
     let profile = ConnectionProfile::from_draft(draft)?;
-    let secret = password.filter(|value| !value.is_empty());
+    let secret = password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
     match profile.auth {
+        AuthKind::KeyboardInteractive => {}
         domain::AuthKind::Password => {
             let secret = secret
                 .ok_or_else(|| AppError::Validation("使用密码认证时必须填写密码".into()))?;
@@ -246,13 +246,13 @@ fn update_connection(
     let prev_auth = existing.auth.clone();
     let prev_key_path = existing.private_key_path.clone();
     let profile = ConnectionProfile::with_id(existing.id, draft)?;
-    let secret = password.filter(|value| !value.is_empty());
+    let secret = password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
     if prev_auth != profile.auth
         || (profile.auth == domain::AuthKind::PrivateKey
             && prev_key_path != profile.private_key_path
             && secret.is_none())
     {
-        let _ = credentials::delete(&profile.id);
+        credentials::delete(&profile.id)?;
     }
     if let Some(secret) = secret {
         credentials::save(&profile.id, &secret)?;
@@ -295,28 +295,8 @@ fn delete_connection(id: String, state: State<'_, AppState>) -> Result<(), AppEr
 fn export_connections(path: String, state: State<'_, AppState>) -> Result<usize, AppError> {
     let profiles = state.store.list()?;
     let wb = state.workbench.load()?;
-    let exported = profiles
-        .into_iter()
-        .map(|profile| ExportedConnection {
-            meta: wb
-                .connection_meta
-                .get(&profile.id)
-                .cloned()
-                .unwrap_or_default(),
-            name: profile.name,
-            host: profile.host,
-            port: profile.port,
-            username: profile.username,
-            auth: profile.auth,
-            private_key_path: profile.private_key_path,
-        })
-        .collect::<Vec<_>>();
-    let count = exported.len();
-    let bundle = ConnectionBundle {
-        schema_version: 1,
-        exported_at: chrono::Utc::now().timestamp(),
-        connections: exported,
-    };
+    let count = profiles.len();
+    let bundle = connection_bundle(profiles, &wb)?;
     let json = serde_json::to_vec_pretty(&bundle)
         .map_err(|error| AppError::Storage(error.to_string()))?;
     std::fs::write(&path, json).map_err(|error| AppError::Io(error.to_string()))?;
@@ -330,17 +310,61 @@ fn import_connections(path: String, state: State<'_, AppState>) -> Result<usize,
         .map_err(|error| AppError::Validation(format!("导入文件格式无效：{error}")))?;
     let existing = state.store.list()?;
     let mut wb = state.workbench.load()?;
-    let mut imported = 0usize;
-    for entry in bundle.connections {
-        let duplicate = existing.iter().any(|item| {
-            item.name == entry.name
-                && item.host == entry.host
-                && item.port == entry.port
-                && item.username == entry.username
-        });
-        if duplicate {
-            continue;
+    let imported = unpack_connections(bundle, &existing, &mut wb)?;
+    let count = imported.len();
+    if count > 0 {
+        // Store route references before making the new profiles available to connect.
+        state.workbench.save(wb)?;
+        state.store.insert_all(imported)?;
+    }
+    Ok(count)
+}
+
+fn connection_bundle(
+    profiles: Vec<ConnectionProfile>,
+    wb: &WorkbenchState,
+) -> Result<ConnectionBundle, AppError> {
+    let mut connections = Vec::new();
+    for profile in &profiles {
+        let mut meta = wb
+            .connection_meta
+            .get(&profile.id)
+            .cloned()
+            .unwrap_or_default();
+        // Bundle-local references prevent an imported ID from selecting a local credential.
+        for jump in &mut meta.jump_profile_ids {
+            let index = profiles
+                .iter()
+                .position(|p| p.id == *jump)
+                .ok_or(AppError::InvalidRoute)?;
+            *jump = format!("entry:{index}");
         }
+        connections.push(ExportedConnection {
+            name: profile.name.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            username: profile.username.clone(),
+            auth: profile.auth.clone(),
+            private_key_path: profile.private_key_path.clone(),
+            meta,
+        });
+    }
+    Ok(ConnectionBundle {
+        schema_version: 1,
+        exported_at: chrono::Utc::now().timestamp(),
+        connections,
+    })
+}
+
+fn unpack_connections(
+    bundle: ConnectionBundle,
+    existing: &[ConnectionProfile],
+    wb: &mut WorkbenchState,
+) -> Result<Vec<ConnectionProfile>, AppError> {
+    let mut profiles = existing.to_vec();
+    let mut ids = Vec::new();
+    let mut metadata = Vec::new();
+    for entry in bundle.connections {
         let profile = ConnectionProfile::from_draft(ConnectionDraft {
             name: entry.name,
             host: entry.host,
@@ -349,12 +373,35 @@ fn import_connections(path: String, state: State<'_, AppState>) -> Result<usize,
             auth: entry.auth,
             private_key_path: entry.private_key_path,
         })?;
-        wb.connection_meta.insert(profile.id.clone(), entry.meta);
-        state.store.upsert(profile)?;
-        imported += 1;
+        let duplicate = profiles.iter().find(|item| {
+            item.name == profile.name
+                && item.host == profile.host
+                && item.port == profile.port
+                && item.username == profile.username
+        });
+        if let Some(known) = duplicate {
+            ids.push(known.id.clone());
+        } else {
+            ids.push(profile.id.clone());
+            metadata.push((profile.id.clone(), entry.meta));
+            profiles.push(profile);
+        }
     }
-    state.workbench.save(wb)?;
-    Ok(imported)
+    for (id, mut meta) in metadata {
+        for jump in &mut meta.jump_profile_ids {
+            *jump = jump
+                .strip_prefix("entry:")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|index| ids.get(index))
+                .cloned()
+                .ok_or(AppError::InvalidRoute)?;
+        }
+        wb.connection_meta.insert(id, meta);
+    }
+    for profile in &profiles[existing.len()..] {
+        route_profiles(&profile.id, &profiles, wb)?;
+    }
+    Ok(profiles.split_off(existing.len()))
 }
 
 #[tauri::command]
@@ -377,122 +424,284 @@ fn save_text_log(path: String, content: String) -> Result<usize, AppError> {
     Ok(bytes.len())
 }
 
-fn resolve_saved_secret(profile_id: &str, auth: &domain::AuthKind) -> Result<Option<String>, AppError> {
-    match auth {
-        domain::AuthKind::Password => Ok(Some(credentials::get(profile_id)?)),
-        domain::AuthKind::PrivateKey => match credentials::get(profile_id) {
-            Ok(passphrase) if !passphrase.is_empty() => Ok(Some(passphrase)),
-            Ok(_) | Err(AppError::PasswordRequired) => Ok(None),
-            Err(error) => Err(error),
-        },
+#[cfg(test)]
+mod connection_bundle_tests {
+    use super::*;
+
+    fn profile(id: &str, name: &str, host: &str) -> ConnectionProfile {
+        ConnectionProfile::with_id(
+            id.into(),
+            ConnectionDraft {
+                name: name.into(),
+                host: host.into(),
+                port: 22,
+                username: "sample".into(),
+                auth: AuthKind::KeyboardInteractive,
+                private_key_path: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn legacy_meta_and_nested_routes_are_bounded_before_dialing() {
+        let mut wb = WorkbenchState::default();
+        let profiles: Vec<_> = (0..10)
+            .map(|n| {
+                let name = format!("host{n}");
+                profile(&name, &name, &name)
+            })
+            .collect();
+        let legacy: domain::ConnectionMeta = serde_json::from_str(r#"{"favorite":true}"#).unwrap();
+        assert!(legacy.jump_profile_ids.is_empty() && legacy.host_key_alias.is_none());
+        wb.connection_meta.insert("host0".into(), legacy);
+        assert_eq!(route_profiles("host0", &profiles, &wb).unwrap().len(), 1);
+        for pair in profiles.windows(2) {
+            wb.connection_meta
+                .entry(pair[0].id.clone())
+                .or_default()
+                .jump_profile_ids = vec![pair[1].id.clone()];
+        }
+        let route = route_profiles("host1", &profiles, &wb).unwrap();
+        assert_eq!(route.first().unwrap().id, "host9");
+        assert_eq!(route.last().unwrap().id, "host1");
+        assert!(route_profiles("host0", &profiles, &wb).is_err());
+        wb.connection_meta
+            .get_mut("host8")
+            .unwrap()
+            .jump_profile_ids = vec!["host7".into()];
+        assert!(route_profiles("host7", &profiles, &wb).is_err());
+        wb.connection_meta
+            .get_mut("host8")
+            .unwrap()
+            .jump_profile_ids = vec!["missing".into()];
+        assert!(route_profiles("host7", &profiles, &wb).is_err());
+    }
+
+    #[test]
+    fn exported_jump_references_rebind_without_exported_profile_ids() {
+        let gateway = profile("old-gateway", "Gateway", "gateway.invalid");
+        let relay = profile("old-relay", "Relay", "relay.invalid");
+        let target = profile("old-target", "Target", "target.invalid");
+        let mut workbench = WorkbenchState::default();
+        workbench.connection_meta.insert(
+            target.id.clone(),
+            domain::ConnectionMeta {
+                jump_profile_ids: vec![gateway.id.clone(), relay.id.clone()],
+                host_key_alias: Some("target-key".into()),
+                ..Default::default()
+            },
+        );
+
+        let bundle =
+            connection_bundle(vec![gateway.clone(), relay.clone(), target], &workbench).unwrap();
+        assert_eq!(
+            bundle.connections[2].meta.jump_profile_ids,
+            ["entry:0", "entry:1"]
+        );
+        let encoded = serde_json::to_value(&bundle).unwrap();
+        let json = encoded.to_string();
+        for field in [
+            "password",
+            "credential",
+            "secret",
+            "old-gateway",
+            "old-relay",
+            "old-target",
+        ] {
+            assert!(!json.contains(field));
+        }
+        assert!(encoded["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("id").is_none()));
+
+        let mut imported_workbench = WorkbenchState::default();
+        let imported = unpack_connections(bundle.clone(), &[], &mut imported_workbench).unwrap();
+        assert_ne!(imported[0].id, gateway.id);
+        assert_eq!(
+            imported_workbench.connection_meta[&imported[2].id]
+                .jump_profile_ids
+                .as_slice(),
+            [imported[0].id.as_str(), imported[1].id.as_str()]
+        );
+        assert_eq!(
+            imported_workbench.connection_meta[&imported[2].id]
+                .host_key_alias
+                .as_deref(),
+            Some("target-key")
+        );
+
+        let mut imported_workbench = WorkbenchState::default();
+        let imported =
+            unpack_connections(bundle, &[gateway.clone()], &mut imported_workbench).unwrap();
+        assert_eq!(
+            imported_workbench.connection_meta[&imported[1].id]
+                .jump_profile_ids
+                .as_slice(),
+            [gateway.id.as_str(), imported[0].id.as_str()]
+        );
     }
 }
 
-#[tauri::command]
-async fn connect(
-    profile_id: String,
-    host_key: String,
-    remember: bool,
-    password: Option<String>,
-    save_password: bool,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, AppError> {
-    let profile = state.store.get(&profile_id)?;
-    let wb = state.workbench.load().unwrap_or_default();
-    let effective_timeout = wb
-        .connection_meta
-        .get(&profile_id)
-        .and_then(|meta| meta.connect_timeout_secs)
-        .unwrap_or(wb.settings.connect_timeout_secs);
-    if remember {
-        state
-            .host_keys
-            .save(&profile.host, profile.port, &host_key)?;
+fn route_profiles(
+    target_id: &str,
+    profiles: &[ConnectionProfile],
+    wb: &WorkbenchState,
+) -> Result<Vec<ConnectionProfile>, AppError> {
+    fn visit(
+        id: &str,
+        profiles: &[ConnectionProfile],
+        wb: &WorkbenchState,
+        seen: &mut std::collections::HashSet<String>,
+        route: &mut Vec<ConnectionProfile>,
+    ) -> Result<(), AppError> {
+        if seen.len() >= 9 || !seen.insert(id.to_owned()) {
+            return Err(AppError::InvalidRoute);
+        }
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(AppError::InvalidRoute)?;
+        if let Some(meta) = wb.connection_meta.get(id) {
+            for jump in &meta.jump_profile_ids {
+                visit(jump, profiles, wb, seen, route)?;
+            }
+        }
+        if route
+            .iter()
+            .any(|p| p.port == profile.port && p.host.eq_ignore_ascii_case(&profile.host))
+        {
+            return Err(AppError::InvalidRoute);
+        }
+        route.push(profile.clone());
+        Ok(())
     }
-    let supplied_secret = password.filter(|value| !value.is_empty());
-    let secret = match supplied_secret.clone() {
-        Some(value) => Some(value),
-        None => resolve_saved_secret(&profile_id, &profile.auth)?,
-    };
-    let session_id = state
-        .sessions
-        .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
-        .await?;
-    if let (true, Some(secret)) = (save_password, supplied_secret.as_deref()) {
-        credentials::save(&profile_id, secret)?;
+    let mut route = Vec::new();
+    visit(target_id, profiles, wb, &mut Default::default(), &mut route)?;
+    Ok(route)
+}
+
+fn saved_route(
+    profile_id: &str,
+    wb: &WorkbenchState,
+    state: &AppState,
+) -> Result<Vec<RouteHop>, AppError> {
+    let profiles = route_profiles(profile_id, &state.store.list()?, wb)?;
+    let mut route = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        let host_key_alias = wb
+            .connection_meta
+            .get(&profile.id)
+            .and_then(|meta| meta.host_key_alias.as_deref())
+            .map(str::trim)
+            .filter(|alias| !alias.is_empty())
+            .map(str::to_owned);
+        let trust_name = host_key_alias.as_deref().unwrap_or(&profile.host);
+        if trust_name.starts_with('#')
+            || trust_name
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(AppError::InvalidRoute);
+        }
+        let expected_host_key = state.host_keys.get(trust_name, profile.port);
+        let secret = if profile.auth == AuthKind::KeyboardInteractive {
+            None
+        } else {
+            match credentials::get(&profile.id) {
+                Ok(value) => Some(value),
+                Err(AppError::PasswordRequired) => None,
+                Err(error) => return Err(error),
+            }
+        };
+        route.push(RouteHop {
+            profile,
+            expected_host_key,
+            secret,
+            host_key_alias,
+        });
     }
-    let events = state.sessions.subscribe_events(&session_id)?;
-    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
-    app.emit(
-        "session-event",
-        SessionEvent::Status {
-            session_id: session_id.clone(),
-            status: domain::SessionStatus::Connected,
-            message: None,
-        },
-    )
-    .map_err(|error| AppError::Ssh(format!("无法通知连接状态：{error}")))?;
-    Ok(session_id)
+    Ok(route)
 }
 
 #[tauri::command]
 async fn connect_saved(
     profile_id: String,
     timeout_secs: Option<u64>,
+    attempt_id: String,
+    challenges: tauri::ipc::Channel<AuthChallenge>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let profile = state.store.get(&profile_id)?;
-    let wb = state.workbench.load().unwrap_or_default();
-    let effective_timeout = timeout_secs
+    let wb = state.workbench.load()?;
+    let timeout = timeout_secs
         .or_else(|| {
             wb.connection_meta
                 .get(&profile_id)
                 .and_then(|meta| meta.connect_timeout_secs)
         })
         .unwrap_or(wb.settings.connect_timeout_secs);
-    let host_key = state
-        .host_keys
-        .get(&profile.host, profile.port)
-        .ok_or(AppError::HostKeyUnknown)?;
-    let secret = resolve_saved_secret(&profile_id, &profile.auth)?;
-    let session_id = state
+    let route = saved_route(&profile_id, &wb, &state)?;
+    let attempt = Arc::new(ConnectionAttempt::new(challenges, state.host_keys.clone()));
+    {
+        let mut attempts = state.attempts.lock().expect("认证锁不可用");
+        if attempts.contains_key(&attempt_id) {
+            return Err(AppError::InvalidRoute);
+        }
+        attempts.insert(attempt_id.clone(), attempt.clone());
+    }
+    let result = state
         .sessions
-        .connect_with_timeout(profile, secret, Some(host_key), effective_timeout)
-        .await?;
+        .connect_route(route, timeout, Some(&attempt))
+        .await;
+    state
+        .attempts
+        .lock()
+        .expect("认证锁不可用")
+        .remove(&attempt_id);
+    let session_id = result?;
     let events = state.sessions.subscribe_events(&session_id)?;
     tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
-    app.emit(
+    if let Err(error) = app.emit(
         "session-event",
         SessionEvent::Status {
             session_id: session_id.clone(),
             status: domain::SessionStatus::Connected,
             message: None,
         },
-    )
-    .map_err(|error| AppError::Ssh(format!("无法通知连接状态：{error}")))?;
+    ) {
+        let _ = state.sessions.disconnect(&session_id).await;
+        return Err(AppError::Ssh(error.to_string()));
+    }
     Ok(session_id)
 }
 
 #[tauri::command]
-async fn discover_host_key(
-    profile_id: String,
+fn answer_auth_challenge(
+    attempt_id: String,
+    challenge_id: String,
+    reply: AuthReply,
     state: State<'_, AppState>,
-) -> Result<HostKeyInfo, AppError> {
-    let profile = state.store.get(&profile_id)?;
-    let mut info = sessions::discover_host_key(&profile.host, profile.port).await?;
-    if let Some(saved) = state.host_keys.get(&profile.host, profile.port) {
-        if saved == info.host_key {
-            info.code = "host_key_known";
-        } else {
-            info.changed = true;
-            let saved_key = russh::keys::PublicKey::from_openssh(&saved)
-                .map_err(|error| AppError::Storage(error.to_string()))?;
-            info.previous_fingerprint = Some(sessions::host_key_fingerprint(&saved_key));
-        }
+) -> Result<(), AppError> {
+    let attempts = state.attempts.lock().expect("认证锁不可用");
+    attempts
+        .get(&attempt_id)
+        .ok_or(AppError::ChallengeExpired)?
+        .answer(&challenge_id, reply)
+}
+
+#[tauri::command]
+fn cancel_connection(attempt_id: String, state: State<'_, AppState>) {
+    if let Some(attempt) = state
+        .attempts
+        .lock()
+        .expect("认证锁不可用")
+        .get(&attempt_id)
+    {
+        attempt.cancelled.notify_one();
     }
-    Ok(info)
 }
 
 async fn forward_events(
@@ -503,7 +712,22 @@ async fn forward_events(
     loop {
         match events.recv().await {
             Ok(event) => {
+                let closed = matches!(
+                    event,
+                    SessionEvent::Status {
+                        status: domain::SessionStatus::Closed,
+                        ..
+                    }
+                );
                 let _ = app.emit("session-event", event);
+                if closed {
+                    let state = app.state::<AppState>();
+                    state
+                        .forwards
+                        .stop_session_forwards(&session_id, &state.sessions)
+                        .await;
+                    break;
+                }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 let _ = app.emit(
@@ -1336,7 +1560,8 @@ pub fn run() {
         .manage(AppState {
             store,
             workbench,
-            host_keys,
+            host_keys: Arc::new(host_keys),
+            attempts: Default::default(),
             sessions: Arc::new(SessionManager::new()),
             local_pty: LocalPtyManager::new(),
             transfers: TransferManager::new(),
@@ -1355,9 +1580,9 @@ pub fn run() {
             load_workbench_state,
             save_workbench_state,
             save_text_log,
-            discover_host_key,
-            connect,
             connect_saved,
+            cancel_connection,
+            answer_auth_challenge,
             is_elevated,
             elevation_status,
             relaunch_as_admin,

@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 
-export type AuthKind = "password" | "private_key";
+export type AuthKind = "password" | "private_key" | "keyboard_interactive";
 
 export type AppErrorCode =
   | "validation"
@@ -12,6 +12,10 @@ export type AppErrorCode =
   | "passphrase_invalid"
   | "authentication_failed"
   | "host_key_unknown"
+  | "connection_cancelled"
+  | "challenge_expired"
+  | "invalid_route"
+  | "interactive_failed"
   | "host_key_confirmation"
   | "ssh"
   | "sftp"
@@ -51,6 +55,8 @@ export interface ConnectionMeta {
   sort_order: number;
   connect_timeout_secs: number | null;
   auto_reconnect: boolean | null;
+  jump_profile_ids: string[];
+  host_key_alias: string | null;
 }
 
 export type ConnectionSortMode = "favorite" | "name" | "group" | "recent";
@@ -397,6 +403,7 @@ export interface Session {
   manualClose: boolean;
   reconnectAttempts: number;
   reconnectTimer?: number;
+  reconnectController?: AbortController;
   inputBuffer: string;
   recentOutputTail: string;
   lastHistoryEntryId?: string;
@@ -411,11 +418,17 @@ export interface HostKey {
   previous_fingerprint: string | null;
 }
 
-export interface DiscoveredHost {
+export type AuthChallenge = {
+  challenge_id: string;
+  hop: number;
+  total: number;
   profile: Connection;
-  key: HostKey;
-  known: boolean;
-}
+  host_key_alias: string | null;
+} & (
+  | { kind: "host_key"; key: HostKey }
+  | { kind: "credential"; reason: AppErrorCode }
+  | { kind: "interactive"; name: string; instructions: string; prompts: Array<{ prompt: string; echo: boolean }> }
+);
 
 export interface NetworkSample {
   received: number;

@@ -11,7 +11,7 @@ use std::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use russh::{
     client,
-    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate},
+    keys::{HashAlg, PublicKey, PublicKeyOrCertificate},
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect,
 };
 use russh_sftp::client::SftpSession;
@@ -25,7 +25,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::domain::{
-    AppError, AuthKind, ConnectionProfile, HostKeyInfo, MountMetric, ProcessMetric, RemoteEntry,
+    AppError, ConnectionProfile, HostKeyInfo, MountMetric, ProcessMetric, RemoteEntry,
     SessionStatus, SystemMetrics,
 };
 
@@ -43,22 +43,13 @@ pub struct ForwardedTarget {
 
 pub type ForwardedRegistry = Arc<StdMutex<HashMap<(String, u16), ForwardedTarget>>>;
 
-pub struct ClientHandler {
-    host_key: String,
-    expected_host_key: Option<String>,
-    forwarded: ForwardedRegistry,
-}
+mod route;
+pub use route::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop};
 
-fn client_handler(
-    host_key: String,
-    expected_host_key: Option<String>,
+pub struct ClientHandler {
+    pinned: Option<String>,
+    verify: Option<oneshot::Sender<(HostKeyInfo, oneshot::Sender<()>)>>,
     forwarded: ForwardedRegistry,
-) -> ClientHandler {
-    ClientHandler {
-        host_key,
-        expected_host_key,
-        forwarded,
-    }
 }
 
 impl client::Handler for ClientHandler {
@@ -68,17 +59,17 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let actual = public_key_openssh(&server_public_key.public_key())?;
-        if actual != self.host_key {
-            return Err(AppError::Ssh("服务器返回了不一致的主机公钥".into()));
+        let key = server_public_key.public_key();
+        let actual = public_key_openssh(&key)?;
+        if let Some(pinned) = &self.pinned {
+            return Ok(actual == *pinned);
         }
-        if self
-            .expected_host_key
-            .as_deref()
-            .is_some_and(|expected| expected != actual)
-        {
+        let (accept, decision) = oneshot::channel();
+        let sender = self.verify.take().ok_or(AppError::HostKeyUnknown)?;
+        if sender.send((host_key_info(&key, &actual), accept)).is_err() || decision.await.is_err() {
             return Ok(false);
         }
+        self.pinned = Some(actual);
         Ok(true)
     }
 
@@ -139,16 +130,45 @@ pub enum SessionEvent {
 
 struct Session {
     handle: Arc<Mutex<ClientHandle>>,
-    monitor: Mutex<Option<ClientHandle>>,
     terminal: Mutex<Option<TerminalWriter>>,
     sftp: Mutex<Option<Arc<SftpSession>>>,
     events: broadcast::Sender<SessionEvent>,
     cpu_sample: StdMutex<Option<(u64, u64)>>,
-    profile: ConnectionProfile,
-    password: Option<String>,
-    host_key: String,
     forwarded: ForwardedRegistry,
     close_channel_only: bool,
+    upstream_handles: Vec<ClientHandle>,
+    background: Arc<Mutex<()>>,
+}
+
+impl Session {
+    async fn open_channel(&self) -> Result<Channel<client::Msg>, AppError> {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            self.handle.lock().await.channel_open_session().await
+        })
+        .await
+        .map_err(|_| AppError::Ssh("打开 SSH 通道超时".into()))?
+        .map_err(Into::into)
+    }
+
+    async fn shutdown(&self) {
+        if !self.close_channel_only {
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                self.handle
+                    .lock()
+                    .await
+                    .disconnect(Disconnect::ByApplication, "Closing", "en")
+                    .await
+            })
+            .await;
+            for parent in self.upstream_handles.iter().rev() {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    parent.disconnect(Disconnect::ByApplication, "Closing", "en"),
+                )
+                .await;
+            }
+        }
+    }
 }
 
 pub struct SessionManager {
@@ -229,44 +249,57 @@ impl SessionManager {
         expected_host_key: Option<String>,
         timeout_secs: u64,
     ) -> Result<String, AppError> {
+        let hop = RouteHop {
+            profile,
+            secret: password,
+            expected_host_key,
+            host_key_alias: None,
+        };
+        self.connect_route(vec![hop], timeout_secs, None).await
+    }
+
+    pub async fn connect_route(
+        &self,
+        route: Vec<RouteHop>,
+        timeout_secs: u64,
+        attempt: Option<&ConnectionAttempt>,
+    ) -> Result<String, AppError> {
+        let opening = self.open_terminal(route, timeout_secs, attempt);
+        if let Some(attempt) = attempt {
+            tokio::select! {
+                biased;
+                _ = attempt.cancelled.notified() => Err(AppError::ConnectionCancelled),
+                result = opening => result,
+            }
+        } else {
+            opening.await
+        }
+    }
+
+    async fn open_terminal(
+        &self,
+        route: Vec<RouteHop>,
+        timeout_secs: u64,
+        attempt: Option<&ConnectionAttempt>,
+    ) -> Result<String, AppError> {
         let (events, _) = broadcast::channel(512);
         let id = Uuid::new_v4().to_string();
-        emit(&events, &id, SessionStatus::Connecting, None);
-        let config = Arc::new(client::Config {
-            inactivity_timeout: None,
-            keepalive_interval: Some(Duration::from_secs(20)),
-            nodelay: true,
-            ..Default::default()
-        });
-        let address = (profile.host.as_str(), profile.port);
-        let forwarded: ForwardedRegistry = Arc::new(StdMutex::new(HashMap::new()));
-        let handler = client_handler(
-            expected_host_key.clone().unwrap_or_default(),
-            expected_host_key.clone(),
-            forwarded.clone(),
-        );
-        let connect_timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
-        let mut handle = tokio::time::timeout(
-            connect_timeout,
-            client::connect(config, address, handler),
-        )
+        let forwarded = ForwardedRegistry::default();
+        let timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
+        let (handle, upstream_handles) =
+            route::open(route, timeout, attempt, forwarded.clone()).await?;
+        let terminal = tokio::time::timeout(timeout, async {
+            let mut terminal = handle.channel_open_session().await?;
+            terminal
+                .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
+                .await?;
+            wait_for_request(&mut terminal, "终端").await?;
+            terminal.request_shell(true).await?;
+            wait_for_request(&mut terminal, "Shell").await?;
+            Ok::<_, AppError>(terminal)
+        })
         .await
-        .map_err(|_| AppError::Ssh(format!("连接超时（{} 秒），请检查主机或网络", connect_timeout.as_secs())))?
-        .map_err(|error| AppError::Ssh(error.to_string()))?;
-        if expected_host_key.is_none() {
-            return Err(AppError::Ssh("缺少已确认的主机公钥".into()));
-        }
-        emit(&events, &id, SessionStatus::Authenticating, None);
-
-        authenticate_client(&mut handle, &profile, password.as_deref()).await?;
-
-        let mut terminal = handle.channel_open_session().await?;
-        terminal
-            .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
-            .await?;
-        wait_for_request(&mut terminal, "终端").await?;
-        terminal.request_shell(true).await?;
-        wait_for_request(&mut terminal, "Shell").await?;
+        .map_err(|_| AppError::Ssh("终端启动超时".into()))??;
         let (reader, writer) = terminal.split();
         let handle = Arc::new(Mutex::new(handle));
         let session = Arc::new(Session {
@@ -275,20 +308,36 @@ impl SessionManager {
             sftp: Mutex::new(None),
             events: events.clone(),
             cpu_sample: StdMutex::new(None),
-            profile,
-            password,
-            host_key: expected_host_key.expect("已验证主机公钥"),
-            monitor: Mutex::new(None),
             forwarded,
             close_channel_only: false,
+            upstream_handles,
+            background: Arc::default(),
         });
         self.sessions
             .lock()
             .expect("会话锁不可用")
             .insert(id.clone(), session);
         emit(&events, &id, SessionStatus::Connected, None);
-        tokio::spawn(read_terminal(id.clone(), reader, events));
+        self.watch_terminal(id.clone(), reader, events);
         Ok(id)
+    }
+
+    fn watch_terminal(
+        &self,
+        id: String,
+        reader: ChannelReadHalf,
+        events: broadcast::Sender<SessionEvent>,
+    ) {
+        let sessions = Arc::downgrade(&self.sessions);
+        tokio::spawn(async move {
+            read_terminal(id.clone(), reader, events).await;
+            let session = sessions
+                .upgrade()
+                .and_then(|map| map.lock().expect("会话锁不可用").remove(&id));
+            if let Some(session) = session {
+                session.shutdown().await;
+            }
+        });
     }
 
     pub fn subscribe(&self, id: &str) -> Result<broadcast::Receiver<SessionEvent>, AppError> {
@@ -336,7 +385,7 @@ impl SessionManager {
     ) -> Result<(String, broadcast::Receiver<SessionEvent>), AppError> {
         crate::ops::validate_container_id(container_id)?;
         let parent = self.get(id)?;
-        let mut channel = parent.handle.lock().await.channel_open_session().await?;
+        let mut channel = parent.open_channel().await?;
         channel
             .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
             .await?;
@@ -352,23 +401,21 @@ impl SessionManager {
         let exec_id = Uuid::new_v4().to_string();
         let session = Arc::new(Session {
             handle: parent.handle.clone(),
-            monitor: Mutex::new(None),
             terminal: Mutex::new(Some(writer)),
             sftp: Mutex::new(None),
             events: events.clone(),
             cpu_sample: StdMutex::new(None),
-            profile: parent.profile.clone(),
-            password: parent.password.clone(),
-            host_key: parent.host_key.clone(),
-            forwarded: Arc::new(StdMutex::new(HashMap::new())),
+            forwarded: ForwardedRegistry::default(),
             close_channel_only: true,
+            upstream_handles: Vec::new(),
+            background: parent.background.clone(),
         });
         self.sessions
             .lock()
             .expect("会话锁不可用")
             .insert(exec_id.clone(), session);
         emit(&events, &exec_id, SessionStatus::Connected, None);
-        tokio::spawn(read_terminal(exec_id.clone(), reader, events));
+        self.watch_terminal(exec_id.clone(), reader, events);
         Ok((exec_id, receiver))
     }
 
@@ -387,13 +434,7 @@ impl SessionManager {
             emit(&session.events, id, SessionStatus::Closed, None);
             return Ok(());
         }
-        session
-            .handle
-            .lock()
-            .await
-            .disconnect(Disconnect::ByApplication, "用户关闭会话", "zh-CN")
-            .await?;
-        session.monitor.lock().await.take();
+        session.shutdown().await;
         emit(&session.events, id, SessionStatus::Closed, None);
         Ok(())
     }
@@ -534,13 +575,8 @@ impl SessionManager {
 
     pub async fn system_metrics(&self, id: &str) -> Result<SystemMetrics, AppError> {
         let session = self.get(id)?;
-        let mut slot = session.monitor.lock().await;
-        let result = async {
-        if slot.is_none() {
-            *slot = Some(self.connect_monitor(&session).await?);
-        }
-        let handle = slot.as_mut().expect("监控连接已建立");
-        let mut channel = handle.channel_open_session().await?;
+        let _permit = session.background.lock().await;
+        let mut channel = session.open_channel().await?;
         let has_sample = session.cpu_sample.lock().expect("监控锁不可用").is_some();
         channel
             .exec(true, linux_metrics_command(has_sample))
@@ -593,39 +629,6 @@ impl SessionManager {
             )));
         }
         parse_linux_metrics_output(&text, &session.cpu_sample)
-        }
-        .await;
-        if result.is_err() {
-            *slot = None;
-        }
-        result
-    }
-
-    async fn connect_monitor(&self, session: &Arc<Session>) -> Result<ClientHandle, AppError> {
-        let config = Arc::new(client::Config {
-            inactivity_timeout: Some(Duration::from_secs(30)),
-            keepalive_interval: Some(Duration::from_secs(15)),
-            nodelay: true,
-            ..Default::default()
-        });
-        let handler = client_handler(
-            session.host_key.clone(),
-            Some(session.host_key.clone()),
-            Arc::new(StdMutex::new(HashMap::new())),
-        );
-        let mut handle = tokio::time::timeout(
-            Duration::from_secs(8),
-            client::connect(
-                config,
-                (session.profile.host.as_str(), session.profile.port),
-                handler,
-            ),
-        )
-        .await
-        .map_err(|_| AppError::Ssh("资源监控连接超时".into()))?
-        .map_err(|error| AppError::Ssh(format!("资源监控连接失败：{error}")))?;
-        authenticate_client(&mut handle, &session.profile, session.password.as_deref()).await?;
-        Ok(handle)
     }
 
     async fn sftp_exists(&self, session: &Arc<Session>, path: &str) -> Result<bool, AppError> {
@@ -637,7 +640,7 @@ impl SessionManager {
         if let Some(sftp) = slot.as_ref() {
             return Ok(sftp.clone());
         }
-        let mut channel = session.handle.lock().await.channel_open_session().await?;
+        let mut channel = session.open_channel().await?;
         channel.request_subsystem(true, "sftp").await?;
         wait_for_request(&mut channel, "SFTP").await?;
         let sftp = Arc::new(SftpSession::new(channel.into_stream()).await?);
@@ -667,18 +670,8 @@ impl SessionManager {
 
     pub async fn exec_command(&self, id: &str, command: &str) -> Result<String, AppError> {
         let session = self.get(id)?;
-        let mut slot = session.monitor.lock().await;
-        if slot.is_none() {
-            *slot = Some(self.connect_monitor(&session).await?);
-        }
-        let handle = slot.as_mut().expect("运维连接已建立");
-        let mut channel = match handle.channel_open_session().await {
-            Ok(ch) => ch,
-            Err(_) => {
-                *slot = Some(self.connect_monitor(&session).await?);
-                slot.as_mut().expect("运维连接重连").channel_open_session().await?
-            }
-        };
+        let _permit = session.background.lock().await;
+        let mut channel = session.open_channel().await?;
         channel.exec(true, command.as_bytes()).await?;
         wait_for_request(&mut channel, "命令执行").await?;
 
@@ -1156,61 +1149,20 @@ pub fn host_key_fingerprint(key: &PublicKey) -> String {
 }
 
 pub async fn discover_host_key(host: &str, port: u16) -> Result<HostKeyInfo, AppError> {
-    struct DiscoveryHandler {
-        sender: Option<oneshot::Sender<HostKeyInfo>>,
+    let timeout = Duration::from_secs(12);
+    let stream = route::first_stream(host, port, timeout).await?;
+    let (verify, presented) = oneshot::channel();
+    let handler = ClientHandler {
+        pinned: None,
+        verify: Some(verify),
+        forwarded: ForwardedRegistry::default(),
+    };
+    let connection = client::connect_stream(Arc::default(), stream, handler);
+    tokio::select! {
+        result = connection => Err(result.err().unwrap_or(AppError::HostKeyUnknown)),
+        key = presented => Ok(key.map_err(|_| AppError::HostKeyUnknown)?.0),
+        _ = tokio::time::sleep(timeout) => Err(AppError::Ssh("读取主机密钥超时".into())),
     }
-
-    impl client::Handler for DiscoveryHandler {
-        type Error = AppError;
-
-        async fn check_server_key(
-            &mut self,
-            key: &PublicKeyOrCertificate,
-        ) -> Result<bool, Self::Error> {
-            let key = key.public_key();
-            let actual = public_key_openssh(&key)?;
-            if let Some(sender) = self.sender.take() {
-                let _ = sender.send(host_key_info(&key, &actual));
-            }
-            Ok(false)
-        }
-    }
-
-    let (sender, mut receiver) = oneshot::channel();
-    let config = Arc::new(client::Config {
-        inactivity_timeout: Some(Duration::from_secs(15)),
-        ..Default::default()
-    });
-    let handler = DiscoveryHandler {
-        sender: Some(sender),
-    };
-    let address = (host.to_owned(), port);
-    let mut connection = tokio::spawn(client::connect(config, address, handler));
-    let connection_result = tokio::select! {
-        biased;
-        received = &mut receiver => {
-            connection.abort();
-            let _ = connection.await;
-            return received.map_err(|_| AppError::Ssh("服务器未提供主机公钥".into()));
-        }
-        result = &mut connection => {
-            if let Ok(info) = receiver.try_recv() {
-                return Ok(info);
-            }
-            result
-        }
-        _ = tokio::time::sleep(Duration::from_secs(12)) => {
-            connection.abort();
-            let _ = connection.await;
-            return Err(AppError::Ssh("读取服务器身份超时，请检查 SSH 服务".into()));
-        }
-    };
-    let message = match connection_result {
-        Ok(Ok(_)) => "服务器未提供主机公钥".to_owned(),
-        Ok(Err(error)) => error.to_string(),
-        Err(error) => error.to_string(),
-    };
-    Err(AppError::Ssh(message))
 }
 
 fn host_key_info(key: &PublicKey, actual: &str) -> HostKeyInfo {
@@ -1249,38 +1201,6 @@ pub(crate) fn load_private_key(
         },
         other => AppError::Credential(format!("私钥读取失败：{other}")),
     })
-}
-
-async fn authenticate_client(
-    handle: &mut ClientHandle,
-    profile: &ConnectionProfile,
-    secret: Option<&str>,
-) -> Result<(), AppError> {
-    let authenticated = match profile.auth {
-        AuthKind::Password => {
-            let password =
-                secret.ok_or_else(|| AppError::Credential("密码未保存或无法读取".into()))?;
-            handle
-                .authenticate_password(&profile.username, password)
-                .await?
-        }
-        AuthKind::PrivateKey => {
-            let path = profile
-                .private_key_path
-                .as_deref()
-                .ok_or_else(|| AppError::Validation("私钥路径为空".into()))?;
-            let key = load_private_key(path, secret)?;
-            let hash = handle.best_supported_rsa_hash().await?.flatten();
-            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-            handle
-                .authenticate_publickey(&profile.username, key)
-                .await?
-        }
-    };
-    if !authenticated.success() {
-        return Err(AppError::AuthenticationFailed);
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_remote_path(path: &str) -> Result<(), AppError> {

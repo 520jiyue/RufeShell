@@ -1,25 +1,27 @@
-import { api, dialogs, friendlyError, isCredentialPromptError } from "../api.ts";
+import { api, dialogs, friendlyError } from "../api.ts";
 import { t } from "../i18n/index.ts";
-import { getConnectionMeta, setConnectionMeta, state } from "../state.ts";
+import { flushWorkbenchState, getConnectionMeta, state } from "../state.ts";
 import type { AuthKind, Connection, Session } from "../types.ts";
+import { icon } from "../icons.ts";
+import { initSshAuth } from "./sshAuth.ts";
+import { syncSelectUI } from "./selects.ts";
 import { $, notify } from "../utils.ts";
 
 export interface DialogCallbacks {
   onConnectionSaved: () => void;
-  onSessionConnected: (sessionId: string, profile: Connection) => void;
 }
 
 let callbacks: DialogCallbacks = {
   onConnectionSaved: () => {},
-  onSessionConnected: () => {},
 };
 
 let editingConnectionId: string | null = null;
+let jumpIds: string[] = [];
 
-function setAuthFieldsVisibility(isPrivateKey: boolean, isEditing: boolean): void {
-  $("#password-field").classList.toggle("hidden", isPrivateKey);
-  $("#private-key-field").classList.toggle("hidden", !isPrivateKey);
-  $<HTMLInputElement>('[name="password"]').required = !isPrivateKey && !isEditing;
+function setAuthFieldsVisibility(auth: AuthKind, isEditing: boolean): void {
+  $("#password-field").classList.toggle("hidden", auth !== "password");
+  $("#private-key-field").classList.toggle("hidden", auth !== "private_key");
+  $<HTMLInputElement>('[name="password"]').required = auth === "password" && !isEditing;
 }
 
 export function openConnectionDialog(profileToEdit?: Connection): void {
@@ -28,6 +30,11 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
   editingConnectionId = profileToEdit?.id ?? null;
 
   const isEditing = Boolean(profileToEdit);
+  const route = profileToEdit && getConnectionMeta(profileToEdit.id);
+  jumpIds = [...(route?.jump_profile_ids ?? [])];
+  $<HTMLInputElement>('[name="host_key_alias"]').value = route?.host_key_alias ?? "";
+  $<HTMLDetailsElement>("#ssh-route").open = Boolean(jumpIds.length || route?.host_key_alias);
+  renderJumpHosts();
   $("#connection-dialog-eyebrow").textContent = isEditing ? t("conn.eyebrowEdit") : t("conn.eyebrowNew");
   $("#connection-dialog-title").textContent = t(isEditing ? "conn.titleEdit" : "conn.titleNew");
   $("#connection-submit-btn").textContent = t(isEditing ? "conn.updateBtn" : "conn.saveBtn");
@@ -57,12 +64,12 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
       : "";
     $<HTMLInputElement>('[name="favorite"]').checked = meta.favorite;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = meta.auto_reconnect ?? true;
-    setAuthFieldsVisibility(profileToEdit.auth === "private_key", true);
+    setAuthFieldsVisibility(profileToEdit.auth, true);
   } else {
     $<HTMLInputElement>('[name="port"]').value = "22";
     $<HTMLInputElement>('[name="auth"][value="password"]').checked = true;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = true;
-    setAuthFieldsVisibility(false, false);
+    setAuthFieldsVisibility("password", false);
   }
 
   $("#form-error").textContent = "";
@@ -70,130 +77,44 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
   $<HTMLInputElement>('[name="name"]').focus();
 }
 
-function configureCredentialPrompt(auth: AuthKind): void {
-  const isPrivateKey = auth === "private_key";
-  $("#connection-password-label").textContent = t(
-    isPrivateKey ? "host.keyPassphrase" : "host.loginPwd",
-  );
-  $<HTMLInputElement>("#connection-password").placeholder = t(
-    isPrivateKey ? "host.keyPassphrasePlaceholder" : "host.loginPwdPlaceholder",
-  );
-  $("#remember-password-label").textContent = t(
-    isPrivateKey ? "host.rememberPassphrase" : "host.rememberPwd",
-  );
-}
-
-function revealCredentialPrompt(auth: AuthKind, message: string): void {
-  configureCredentialPrompt(auth);
-  $("#password-entry").classList.remove("hidden");
-  $("#connect-dialog").classList.add("password-needed");
-  $("#connect-error").textContent = message;
-  $<HTMLInputElement>("#connection-password").focus();
-}
-
-function requestPassword(error: unknown): boolean {
-  const discovered = state.discoveredHost;
-  if (!discovered || !isCredentialPromptError(discovered.profile.auth, error)) return false;
-  revealCredentialPrompt(discovered.profile.auth, friendlyError(error));
-  return true;
-}
-
-export async function acceptHost(remember: boolean): Promise<void> {
-  const discovered = state.discoveredHost;
-  if (!discovered || state.connecting) return;
-
-  state.connecting = true;
-  const once = $<HTMLButtonElement>("#accept-once");
-  const save = $<HTMLButtonElement>("#accept-save");
-  once.disabled = true;
-  save.disabled = true;
-  $("#connect-error").textContent = "";
-  once.textContent = t("host.connectingBtn");
-
-  try {
-    const password = $<HTMLInputElement>("#connection-password").value;
-    const id = await api.connect({
-      profileId: discovered.profile.id,
-      hostKey: discovered.key.host_key,
-      remember,
-      password: password || null,
-      savePassword: $<HTMLInputElement>("#remember-password").checked,
-    });
-    $<HTMLDialogElement>("#connect-dialog").close();
-    callbacks.onSessionConnected(id, discovered.profile);
-    notify(t("host.connectedNotify"));
-  } catch (error) {
-    if (!requestPassword(error)) {
-      $("#connect-error").textContent = friendlyError(error);
+function renderJumpHosts(): void {
+  const choice = $<HTMLSelectElement>("#jump-choice");
+  const list = $("#jump-list");
+  list.replaceChildren();
+  choice.replaceChildren();
+  const label = (profile: Connection) => profile.name + " · " + profile.username + "@" + profile.host + ":" + profile.port;
+  for (const profile of state.connections.values()) {
+    if (profile.id !== editingConnectionId && !jumpIds.includes(profile.id)) {
+      choice.add(new Option(label(profile), profile.id));
     }
-  } finally {
-    state.connecting = false;
-    once.disabled = false;
-    once.textContent = t(discovered.known ? "host.connect" : "host.acceptOnce");
-    save.disabled = discovered.known;
   }
-}
-
-export async function startConnectionWithConfirmation(
-  profile: Connection,
-  initialError: unknown = null,
-): Promise<void> {
-  if (state.connecting) return;
-  state.connecting = true;
-
-  const dialog = $<HTMLDialogElement>("#connect-dialog");
-  dialog.dataset.profile = profile.id;
-  $("#connect-target").textContent = `${profile.username}@${profile.host}:${profile.port}`;
-  $("#connect-error").textContent = initialError ? friendlyError(initialError) : "";
-  $("#host-dialog-title").textContent = t("host.fetchingTitle");
-  $("#host-algorithm").textContent = t("host.fetchingValue");
-  $("#host-fingerprint").textContent = t("host.fetchingValue");
-  $("#host-notice").textContent = t("host.fetchingNotice");
-  configureCredentialPrompt(profile.auth);
-  $("#password-entry").classList.add("hidden");
-  $<HTMLInputElement>("#connection-password").value = "";
-  dialog.classList.remove("password-needed");
-  $<HTMLButtonElement>("#accept-once").disabled = true;
-  $<HTMLButtonElement>("#accept-save").disabled = true;
-  dialog.showModal();
-
-  try {
-    const key = await api.discoverHostKey(profile.id);
-    const known = key.code === "host_key_known";
-    state.discoveredHost = { profile, key, known };
-
-    $("#host-dialog-title").textContent = known
-      ? t("host.verifiedTitle")
-      : key.changed
-        ? t("host.changedTitle")
-        : t("host.title");
-    $("#host-algorithm").textContent = key.algorithm;
-    $("#host-fingerprint").textContent = key.fingerprint;
-    $("#host-notice").textContent = known
-      ? t("host.verifiedNotice")
-      : key.changed
-        ? t("host.changedNotice", { fp: key.previous_fingerprint ?? "" })
-        : t("host.unknownNotice");
-
-    $("#accept-once").textContent = t(known ? "host.connect" : "host.acceptOnce");
-    $<HTMLButtonElement>("#accept-once").disabled = false;
-    $<HTMLButtonElement>("#accept-save").disabled = known;
-
-    if (known && initialError === null) {
-      state.connecting = false;
-      await acceptHost(false);
-    } else if (initialError && isCredentialPromptError(profile.auth, initialError)) {
-      revealCredentialPrompt(profile.auth, friendlyError(initialError));
+  choice.disabled = !choice.length || jumpIds.length >= 8;
+  if (!choice.length) choice.add(new Option(t("conn.jumpEmpty"), ""));
+  syncSelectUI(choice);
+  $<HTMLButtonElement>("#jump-add").disabled = choice.disabled;
+  jumpIds.forEach((id, index) => {
+    const profile = state.connections.get(id);
+    const row = document.createElement("div");
+    const text = document.createElement("span");
+    text.textContent = (index + 1) + ". " + (profile ? label(profile) : t("conn.jumpMissing"));
+    row.append(text);
+    for (const action of ["up", "down", "remove"] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "icon-button";
+      button.title = t(action === "remove" ? "conn.jumpRemove" : action === "up" ? "conn.jumpMoveUp" : "conn.jumpMoveDown");
+      button.setAttribute("aria-label", button.title);
+      button.innerHTML = icon(action === "remove" ? "trash" : action === "up" ? "chevronUp" : "chevronDown");
+      button.disabled = (action === "up" && index === 0) || (action === "down" && index === jumpIds.length - 1);
+      button.onclick = () => {
+        jumpIds.splice(index, 1);
+        if (action !== "remove") jumpIds.splice(index + (action === "up" ? -1 : 1), 0, id);
+        renderJumpHosts();
+      };
+      row.append(button);
     }
-  } catch (error) {
-    $("#host-dialog-title").textContent = t("host.failedTitle");
-    $("#host-algorithm").textContent = "—";
-    $("#host-fingerprint").textContent = "—";
-    $("#host-notice").textContent = t("host.failedNotice");
-    $("#connect-error").textContent = friendlyError(error);
-  } finally {
-    state.connecting = false;
-  }
+    list.append(row);
+  });
 }
 
 export async function openRemoteFile(
@@ -249,15 +170,23 @@ async function saveEditorContents(): Promise<void> {
 export function initDialogs(nextCallbacks: DialogCallbacks): void {
   callbacks = nextCallbacks;
 
+  initSshAuth();
+  $("#jump-add").addEventListener("click", () => {
+    const id = $<HTMLSelectElement>("#jump-choice").value;
+    if (id && !jumpIds.includes(id) && jumpIds.length < 8) jumpIds.push(id);
+    renderJumpHosts();
+  });
+  $("#connection-dialog").addEventListener("close", () => {
+    $<HTMLInputElement>('[name="password"]').value = "";
+    $<HTMLInputElement>('[name="private_key_passphrase"]').value = "";
+  });
+
   document.querySelectorAll<HTMLButtonElement>(".close-dialog").forEach(button =>
     button.addEventListener("click", () => button.closest("dialog")?.close()),
   );
 
   document.querySelectorAll<HTMLInputElement>('[name="auth"]').forEach(input =>
-    input.addEventListener("change", () => {
-      const privateKey = $<HTMLInputElement>('[name="auth"]:checked').value === "private_key";
-      setAuthFieldsVisibility(privateKey, Boolean(editingConnectionId));
-    }),
+    input.addEventListener("change", () => setAuthFieldsVisibility(input.value as AuthKind, Boolean(editingConnectionId))),
   );
 
   $("#choose-key").addEventListener("click", async () => {
@@ -283,23 +212,28 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
       auth,
       private_key_path: (data.get("private_key_path") as string) || null,
     };
-    const password =
-      auth === "private_key"
-        ? (data.get("private_key_passphrase") as string) || null
-        : (data.get("password") as string) || null;
+    const field = auth === "private_key" ? "private_key_passphrase" : "password";
+    const password = auth === "keyboard_interactive" ? null : String(data.get(field) ?? "") || null;
     const timeoutRaw = Number(data.get("timeout"));
     const tags = String(data.get("tags") ?? "")
       .split(/[,，]/)
       .map(item => item.trim())
       .filter(Boolean);
+    const hostKeyAlias = String(data.get("host_key_alias") ?? "").trim() || null;
 
     try {
+      if (jumpIds.some(id => !state.connections.has(id)) || (hostKeyAlias && /^#|\s/.test(hostKeyAlias))) {
+        throw new Error(t("err.invalidRoute"));
+      }
       const profile = editingConnectionId
         ? await api.updateConnection(editingConnectionId, draft, password)
         : await api.saveConnection(draft, password);
 
       const previousMeta = getConnectionMeta(profile.id);
-      setConnectionMeta(profile.id, {
+      const wasEditing = Boolean(editingConnectionId);
+      editingConnectionId = profile.id;
+      state.workbench.connection_meta[profile.id] = {
+        ...previousMeta,
         group: String(data.get("group") ?? "").trim(),
         tags,
         favorite: $<HTMLInputElement>('[name="favorite"]').checked,
@@ -307,27 +241,19 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
         connect_timeout_secs:
           Number.isFinite(timeoutRaw) && timeoutRaw >= 3 ? Math.min(120, timeoutRaw) : null,
         auto_reconnect: $<HTMLInputElement>('[name="auto_reconnect"]').checked,
-      });
-
+        jump_profile_ids: [...jumpIds],
+        host_key_alias: hostKeyAlias,
+      };
+      await flushWorkbenchState(true);
       state.connections.set(profile.id, profile);
       callbacks.onConnectionSaved();
       $<HTMLDialogElement>("#connection-dialog").close();
-      notify(t(editingConnectionId ? "conn.updatedNotify" : "conn.savedNotify"));
+      notify(t(wasEditing ? "conn.updatedNotify" : "conn.savedNotify"));
       editingConnectionId = null;
     } catch (error) {
       $("#form-error").textContent = friendlyError(error);
     } finally {
       submitBtn.disabled = false;
-    }
-  });
-
-  $("#accept-once").addEventListener("click", () => void acceptHost(false));
-  $("#accept-save").addEventListener("click", () => void acceptHost(true));
-
-  $<HTMLInputElement>("#connection-password").addEventListener("keydown", event => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      void acceptHost(false);
     }
   });
 

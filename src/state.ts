@@ -8,7 +8,6 @@ import type {
   Connection,
   ConnectionMeta,
   ConnectionSortMode,
-  DiscoveredHost,
   HistoryEntry,
   MetricsPeaks,
   MetricsPoint,
@@ -28,6 +27,8 @@ export function defaultConnectionMeta(): ConnectionMeta {
     sort_order: 0,
     connect_timeout_secs: null,
     auto_reconnect: null,
+    jump_profile_ids: [],
+    host_key_alias: null,
   };
 }
 
@@ -140,7 +141,6 @@ export interface AppState {
   canDeelevate: boolean;
   busy: boolean;
   connecting: boolean;
-  discoveredHost: DiscoveredHost | null;
   workbench: WorkbenchState;
   historyFilter: string;
   historyDedupe: boolean;
@@ -171,7 +171,6 @@ export const state: AppState = {
   canDeelevate: false,
   busy: false,
   connecting: false,
-  discoveredHost: null,
   workbench: {
     schema_version: 1,
     connection_meta: {},
@@ -192,7 +191,13 @@ export function getActiveSession(): Session | undefined {
 }
 
 export function getConnectionMeta(profileId: string): ConnectionMeta {
-  return state.workbench.connection_meta[profileId] ?? defaultConnectionMeta();
+  const saved = state.workbench.connection_meta[profileId];
+  return {
+    ...defaultConnectionMeta(),
+    ...saved,
+    jump_profile_ids: saved?.jump_profile_ids ?? [],
+    host_key_alias: saved?.host_key_alias ?? null,
+  };
 }
 
 export function setConnectionMeta(profileId: string, meta: ConnectionMeta): void {
@@ -214,12 +219,13 @@ export function persistWorkbenchState(): Promise<void> {
   });
 }
 
-export async function flushWorkbenchState(): Promise<void> {
+export async function flushWorkbenchState(strict = false): Promise<void> {
   if (persistTimer !== undefined) {
     window.clearTimeout(persistTimer);
     persistTimer = undefined;
   }
-  await api.saveWorkbenchState(state.workbench).catch(() => undefined);
+  const write = api.saveWorkbenchState(state.workbench);
+  await (strict ? write : write.catch(() => undefined));
 }
 
 export async function loadWorkbenchState(): Promise<void> {

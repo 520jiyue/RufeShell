@@ -391,11 +391,21 @@ export function mountShell(): void {
           <label class="port-field"><span data-i18n="conn.timeout">超时(秒)</span><input name="timeout" type="number" min="3" max="120" placeholder="15" /></label>
         </div>
         <label><span data-i18n="conn.tags">标签（英文逗号分隔）</span><input name="tags" data-i18n-placeholder="conn.tagsPlaceholder" placeholder="例如：web, nginx, 华东" /></label>
+        <details id="ssh-route">
+          <summary data-i18n="conn.jumpHosts">跳板与主机密钥</summary>
+          <div id="jump-list"></div>
+          <div class="jump-controls">
+            <select id="jump-choice" data-i18n-aria="conn.jumpAdd" aria-label="添加跳板"></select>
+            <button id="jump-add" class="subtle" type="button" data-i18n="conn.jumpAdd">添加跳板</button>
+          </div>
+          <label><span data-i18n="conn.hostKeyAlias">主机密钥别名</span><input name="host_key_alias" maxlength="255" placeholder="HostKeyAlias" /></label>
+        </details>
         <fieldset>
           <legend data-i18n="conn.authMethod">认证方式</legend>
           <div class="auth-options">
             <label class="auth-pill"><input type="radio" name="auth" value="password" checked /><span data-i18n="conn.authPwd">密码认证</span></label>
             <label class="auth-pill"><input type="radio" name="auth" value="private_key" /><span data-i18n="conn.authKey">私钥认证</span></label>
+            <label class="auth-pill"><input type="radio" name="auth" value="keyboard_interactive" /><span data-i18n="conn.authInteractive">交互式认证</span></label>
           </div>
         </fieldset>
         <label id="password-field"><span id="password-label-text" data-i18n="conn.password">密码</span><input name="password" type="password" data-i18n-placeholder="conn.passwordPlaceholder" placeholder="连接密码" autocomplete="new-password" /></label>
@@ -426,10 +436,10 @@ export function mountShell(): void {
       <div class="connect-dialog-inner">
         <div class="dialog-heading">
           <div>
-            <span class="eyebrow">SECURE CONNECTION</span>
+            <span class="eyebrow" id="auth-route">SSH</span>
             <h2 id="host-dialog-title" data-i18n="host.title">核对服务器身份</h2>
           </div>
-          <button type="button" class="icon-button close-dialog" data-i18n-title="common.close" title="关闭">${icon("x")}</button>
+          <button type="button" class="icon-button" data-auth-cancel data-i18n-title="common.close" title="关闭">${icon("x")}</button>
         </div>
         <div class="connect-target">${icon("server")}<span id="connect-target"></span></div>
         <div class="security-notice">${icon("shield")}<p id="host-notice" data-i18n="host.fetchingNotice">正在自动获取服务器身份，无需手动填写公钥。</p></div>
@@ -440,11 +450,16 @@ export function mountShell(): void {
         <div id="password-entry" class="password-entry hidden">
           <label id="connection-password-label" for="connection-password" data-i18n="host.loginPwd">登录密码</label>
           <input id="connection-password" type="password" autocomplete="current-password" data-i18n-placeholder="host.loginPwdPlaceholder" placeholder="请输入该服务器的登录密码" />
-          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到 Windows 凭据库，下次自动登录</span></label>
+          <label class="remember-password"><input id="remember-password" type="checkbox" /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到系统凭据库，下次自动登录</span></label>
+        </div>
+        <div id="auth-interactive" class="auth-interactive hidden" aria-live="polite">
+          <h3 id="auth-interactive-title"></h3>
+          <p id="auth-interactive-instructions"></p>
+          <div id="auth-interactive-prompts"></div>
         </div>
         <div id="connect-error" class="form-error"></div>
         <div class="dialog-actions">
-          <button type="button" class="subtle close-dialog" data-i18n="common.cancel">取消</button>
+          <button type="button" class="subtle" data-auth-cancel data-i18n="common.cancel">取消</button>
           <button id="accept-once" class="subtle" type="button" data-i18n="host.acceptOnce">只接受本次</button>
           <button id="accept-save" class="primary" type="button" data-i18n="host.acceptSave">接受并保存</button>
         </div>
