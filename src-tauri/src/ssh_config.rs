@@ -509,4 +509,94 @@ Host *
         assert_ne!(rows[0].username, "injected");
         assert_eq!(rows[1].username, "actual");
     }
+
+    #[test]
+    fn import_maps_jump_aliases_to_new_and_existing_profiles_and_deduplicates() {
+        let entry = |alias: &str, host: &str, jumps: &[&str]| SshConfigEntry {
+            alias: alias.into(),
+            host: host.into(),
+            port: 22,
+            username: "deploy".into(),
+            identity_files: Vec::new(),
+            jumps: jumps.iter().map(|jump| (*jump).into()).collect(),
+            forward_agent: false,
+            host_key_alias: None,
+            warnings: Vec::new(),
+            blocked: false,
+        };
+        let entries = vec![
+            entry("edge", "edge.internal", &[]),
+            entry("relay", "relay.internal", &[]),
+            entry("application", "app.internal", &["edge", "relay"]),
+        ];
+        let selections = || {
+            entries
+                .iter()
+                .cloned()
+                .map(|entry| Selection {
+                    name: entry.alias.clone(),
+                    entry,
+                    identity: None,
+                    forward_agent: false,
+                })
+                .collect::<Vec<_>>()
+        };
+        let existing_edge = crate::domain::ConnectionProfile::with_id(
+            "known-edge".into(),
+            crate::domain::ConnectionDraft {
+                name: "edge".into(),
+                host: "edge.internal".into(),
+                port: 22,
+                username: "deploy".into(),
+                auth: crate::domain::AuthKind::KeyboardInteractive,
+                private_key_path: None,
+            },
+        )
+        .unwrap();
+
+        let (bundle, skipped) =
+            prepare_import(entries.clone(), selections(), &[existing_edge.clone()]).unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].alias, "edge");
+        assert_eq!(skipped[0].reason, "duplicate");
+        assert_eq!(
+            bundle.connections[2].meta.jump_profile_ids,
+            vec!["entry:0".to_owned(), "entry:1".to_owned()]
+        );
+
+        let mut workbench = crate::domain::WorkbenchState::default();
+        let imported =
+            crate::unpack_connections(bundle, &[existing_edge.clone()], &mut workbench).unwrap();
+        assert_eq!(imported.len(), 2);
+        let relay = imported
+            .iter()
+            .find(|profile| profile.name == "relay")
+            .unwrap();
+        let application = imported
+            .iter()
+            .find(|profile| profile.name == "application")
+            .unwrap();
+        assert_eq!(
+            workbench.connection_meta[&application.id].jump_profile_ids,
+            vec![existing_edge.id.clone(), relay.id.clone()]
+        );
+
+        let all_existing = [existing_edge, relay.clone(), application.clone()];
+        let existing_route = workbench.connection_meta[&application.id]
+            .jump_profile_ids
+            .clone();
+        let (duplicate_bundle, duplicate_skips) =
+            prepare_import(entries.clone(), selections(), &all_existing).unwrap();
+        assert_eq!(duplicate_skips.len(), 3);
+        assert!(duplicate_skips
+            .iter()
+            .all(|skip| skip.reason == "duplicate"));
+        let repeated =
+            crate::unpack_connections(duplicate_bundle, &all_existing, &mut workbench).unwrap();
+        assert!(repeated.is_empty());
+        assert_eq!(
+            workbench.connection_meta[&application.id].jump_profile_ids,
+            existing_route
+        );
+    }
 }

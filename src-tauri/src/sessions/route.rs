@@ -32,6 +32,30 @@ pub struct RouteHop {
     pub secret: Option<String>,
     pub expected_host_key: Option<String>,
     pub host_key_alias: Option<String>,
+    /// Target upstream proxy used for the first transport in this route.
+    pub proxy: Option<RouteProxy>,
+}
+
+#[derive(Clone)]
+pub struct RouteProxy {
+    pub config: crate::proxy::ProxyConfig,
+    pub password: Option<String>,
+}
+
+impl RouteProxy {
+    async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        limit: Duration,
+    ) -> Result<tokio::net::TcpStream, AppError> {
+        timeout(
+            limit,
+            self.config.connect(host, port, self.password.as_deref()),
+        )
+        .await
+        .map_err(|_| AppError::Ssh("代理连接超时".into()))?
+    }
 }
 
 impl RouteHop {
@@ -385,6 +409,7 @@ pub(super) async fn open(
     forwarded: ForwardedRegistry,
 ) -> Result<(ClientHandle, Vec<ClientHandle>), AppError> {
     let total = route.len();
+    let upstream_proxy = route.last().and_then(|hop| hop.proxy.clone());
     let mut ids = HashSet::new();
     let mut endpoints = HashSet::new();
     if total > 9
@@ -430,7 +455,10 @@ pub(super) async fn open(
             })?;
             step.handshake(channel.into_stream(), registry).await?
         } else {
-            let socket = first_stream(&profile.host, profile.port, limit).await?;
+            let socket = match upstream_proxy.as_ref() {
+                Some(proxy) => proxy.connect(&profile.host, profile.port, limit).await?,
+                None => first_stream(&profile.host, profile.port, limit).await?,
+            };
             step.handshake(socket, registry).await?
         };
         step.authenticate(&mut handle).await?;

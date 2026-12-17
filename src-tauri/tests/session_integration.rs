@@ -14,7 +14,12 @@ use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode,
     Version,
 };
-use tokio::{io::copy_bidirectional, net::TcpListener, sync::Mutex, time::timeout};
+use tokio::{
+    io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+    time::timeout,
+};
 
 #[derive(Clone)]
 struct TestServer;
@@ -700,6 +705,7 @@ fn hop(id: &str, host: &str, port: u16, key: Option<&str>) -> RouteHop {
         expected_host_key: key.map(str::to_owned),
         secret: Some("temporary-test-password".into()),
         host_key_alias: None,
+        proxy: None,
     }
 }
 
@@ -825,6 +831,64 @@ async fn proxy_jump_verifies_each_key_over_the_route_and_reuses_channels() {
     ));
     first_task.abort();
     second_task.abort();
+    target_task.abort();
+}
+
+#[tokio::test]
+async fn upstream_proxy_tunnels_the_first_proxy_jump_hop() {
+    let (target_port, target_key, target_task) = spawn_local_server().await;
+    let (jump_port, jump_key, jump_task) = spawn_local_server().await;
+    let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let proxy_task = tokio::spawn(async move {
+        let (mut client, _) = proxy_listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(client.read_u8().await.unwrap());
+        }
+        request_tx
+            .send(String::from_utf8(request).unwrap())
+            .unwrap();
+        let mut upstream = TcpStream::connect(("127.0.0.1", jump_port)).await.unwrap();
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        let _ = copy_bidirectional(&mut client, &mut upstream).await;
+    });
+
+    let manager = SessionManager::new();
+    let mut target = hop("target", "inside.invalid", target_port, Some(&target_key));
+    target.proxy = Some(finalpowershell_lib::sessions::RouteProxy {
+        config: finalpowershell_lib::proxy::ProxyConfig {
+            kind: finalpowershell_lib::proxy::ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: proxy_port,
+            username: String::new(),
+        },
+        password: None,
+    });
+    let session_id = manager
+        .connect_route(
+            vec![hop("jump", "127.0.0.1", jump_port, Some(&jump_key)), target],
+            5,
+            None,
+        )
+        .await
+        .unwrap();
+    let request = timeout(Duration::from_secs(3), request_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(request.starts_with(&format!("CONNECT 127.0.0.1:{jump_port} HTTP/1.1\r\n")));
+    assert_eq!(
+        manager.list_directory(&session_id, "/").await.unwrap()[0].name,
+        "docs"
+    );
+    manager.disconnect(&session_id).await.unwrap();
+    proxy_task.await.unwrap();
+    jump_task.abort();
     target_task.abort();
 }
 

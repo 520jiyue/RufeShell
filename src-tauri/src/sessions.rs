@@ -44,7 +44,7 @@ pub struct ForwardedTarget {
 pub type ForwardedRegistry = Arc<StdMutex<HashMap<(String, u16), ForwardedTarget>>>;
 
 mod route;
-pub use route::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop};
+pub use route::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop, RouteProxy};
 
 pub struct ClientHandler {
     pinned: Option<String>,
@@ -254,6 +254,7 @@ impl SessionManager {
             secret: password,
             expected_host_key,
             host_key_alias: None,
+            proxy: None,
         };
         self.connect_route(vec![hop], timeout_secs, None).await
     }

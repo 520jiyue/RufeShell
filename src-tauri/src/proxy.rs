@@ -256,4 +256,32 @@ mod tests {
         assert_eq!(tunnel.read_u8().await.unwrap(), b'S');
         server.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn socks5_connects_to_ipv6_targets_without_authentication() {
+        let (mut config, listener) = listener(ProxyKind::Socks5).await;
+        config.username.clear();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            stream.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            stream.write_all(&[5, 0]).await.unwrap();
+
+            let mut request = [0; 22];
+            stream.read_exact(&mut request).await.unwrap();
+            let mut expected = vec![5, 1, 0, 4];
+            expected.extend(std::net::Ipv6Addr::LOCALHOST.octets());
+            expected.extend(22u16.to_be_bytes());
+            assert_eq!(request.to_vec(), expected);
+            stream
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 22])
+                .await
+                .unwrap();
+        });
+
+        let tunnel = config.connect("::1", 22, None).await.unwrap();
+        drop(tunnel);
+        server.await.unwrap();
+    }
 }

@@ -25,7 +25,7 @@ use forwarding::ForwardManager;
 pub use host_keys::HostKeyStore;
 use local_pty::LocalPtyManager;
 pub use sessions::{discover_host_key as discover_remote_host_key, host_key_fingerprint, SessionEvent, SessionManager};
-use sessions::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop};
+use sessions::{AuthChallenge, AuthReply, ConnectionAttempt, RouteHop, RouteProxy};
 use store::{Store, WorkbenchStore};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -618,6 +618,24 @@ fn saved_route(
     state: &AppState,
 ) -> Result<Vec<RouteHop>, AppError> {
     let profiles = route_profiles(profile_id, &state.store.list()?, wb)?;
+    let proxy = wb
+        .connection_meta
+        .get(profile_id)
+        .and_then(|meta| meta.proxy.clone())
+        .map(|config| {
+            let credential_id = format!("proxy:{profile_id}");
+            let password = if config.username.is_empty() {
+                None
+            } else {
+                match credentials::get(&credential_id) {
+                    Ok(value) => Some(value),
+                    Err(AppError::PasswordRequired) => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            Ok(RouteProxy { config, password })
+        })
+        .transpose()?;
     let mut route = Vec::with_capacity(profiles.len());
     for profile in profiles {
         let host_key_alias = wb
@@ -645,11 +663,17 @@ fn saved_route(
                 Err(error) => return Err(error),
             }
         };
+        let route_proxy = if profile.id == profile_id {
+            proxy.clone()
+        } else {
+            None
+        };
         route.push(RouteHop {
             profile,
             expected_host_key,
             secret,
             host_key_alias,
+            proxy: route_proxy,
         });
     }
     Ok(route)
