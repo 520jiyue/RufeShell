@@ -10,6 +10,7 @@ let currentLocalEntries: LocalEntry[] = [];
 let currentRemoteEntries: RemoteEntry[] = [];
 let currentDiffs: FileDiffEntry[] | null = null;
 let onlyShowDiffs = false;
+let paneRequest = 0;
 
 function diffBadge(status: DiffStatus): string {
   switch (status) {
@@ -110,31 +111,45 @@ function renderDualLists(): void {
       .join("") || `<div class="empty-drawer">${escapeHtml(t("dual.emptyRemote"))}</div>`;
 }
 
-export async function refreshDualPane(): Promise<void> {
+export async function refreshDualPane(afterTransfer = false): Promise<void> {
   const session = getActiveSession();
-  if (!session || session.kind !== "ssh") return;
-  currentDiffs = null;
+  if (!session || session.kind !== "ssh" || session.mode !== "dual") return;
+  const request = ++paneRequest;
+  const { id, localPath, path } = session;
+  const isCurrent = () => request === paneRequest && getActiveSession()?.id === id && session.mode === "dual";
+  if (!afterTransfer) {
+    currentLocalEntries = [];
+    currentRemoteEntries = [];
+    currentDiffs = null;
+    renderDualLists();
+  }
 
   try {
-    const quick = await api.localQuickPaths();
+    const targetRemote = path || (await api.resolveRemotePath(id, ".").catch(() => "/"));
+    const [quick, [resolvedLocal, localEntries], remoteEntries] = await Promise.all([
+      api.localQuickPaths(),
+      api.listLocalDirectory(localPath),
+      api.listDirectory(id, targetRemote),
+    ]);
+    if (!isCurrent()) return;
+    const diffs = currentDiffs ? await api.compareLocalRemote(id, resolvedLocal, targetRemote) : null;
+    if (!isCurrent()) return;
+    currentDiffs = diffs;
     $("#dual-local-quick").innerHTML =
       `<option value="">${escapeHtml(t("dual.quickPathOpt"))}</option>` +
       quick.map(([label, path]) => `<option value="${escapeHtml(path)}">${escapeHtml(label)}</option>`).join("");
 
-    const [resolvedLocal, localEntries] = await api.listLocalDirectory(session.localPath);
     session.localPath = resolvedLocal;
     $<HTMLInputElement>("#dual-local-path").value = resolvedLocal;
     currentLocalEntries = localEntries;
 
-    const targetRemote = session.path || (await api.resolveRemotePath(session.id, ".").catch(() => "/"));
     session.path = targetRemote;
-    const remoteEntries = await api.listDirectory(session.id, targetRemote);
     $<HTMLInputElement>("#dual-remote-path").value = targetRemote;
     currentRemoteEntries = remoteEntries;
 
     renderDualLists();
   } catch (error) {
-    notify(friendlyError(error), true);
+    if (isCurrent()) notify(friendlyError(error), true);
   }
 }
 
@@ -194,18 +209,21 @@ export function initDualFilesUI(): void {
   $("#dual-compare-btn").addEventListener("click", async () => {
     const session = getActiveSession();
     if (!session) return;
+    const request = ++paneRequest;
+    const id = session.id;
     try {
-      currentDiffs = await api.compareLocalRemote(session.id, session.localPath, session.path);
+      const diffs = await api.compareLocalRemote(id, session.localPath, session.path);
+      if (request !== paneRequest || getActiveSession()?.id !== id || session.mode !== "dual") return;
+      currentDiffs = diffs;
       renderDualLists();
       notify(t("dual.compareDone", { count: currentDiffs.length }));
     } catch (error) {
-      notify(friendlyError(error), true);
+      if (request === paneRequest && getActiveSession()?.id === id) notify(friendlyError(error), true);
     }
   });
 
   $("#dual-exit-diff-btn").addEventListener("click", () => {
-    currentDiffs = null;
-    renderDualLists();
+    void refreshDualPane();
   });
 
   $("#dual-only-diff").addEventListener("change", event => {
@@ -229,7 +247,6 @@ export function initDualFilesUI(): void {
       return;
     }
     await startFileUploads(session, targets, session.path);
-    await refreshDualPane();
   });
 
   $("#dual-sync-down-missing").addEventListener("click", async () => {
@@ -260,7 +277,6 @@ export function initDualFilesUI(): void {
     const up = target.closest<HTMLButtonElement>("[data-dual-upload]");
     if (up) {
       await startFileUploads(session, [up.dataset.dualUpload!], session.path);
-      await refreshDualPane();
       return;
     }
 
@@ -301,8 +317,6 @@ export function initDualFilesUI(): void {
       const item = currentDiffs.find(d => d.name === up.dataset.syncUp);
       if (item?.local_path) {
         await startFileUploads(session, [item.local_path], session.path);
-        currentDiffs = await api.compareLocalRemote(session.id, session.localPath, session.path);
-        renderDualLists();
       }
       return;
     }

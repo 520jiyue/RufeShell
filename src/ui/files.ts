@@ -42,7 +42,7 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
   while (session.loadingFiles) {
     await new Promise(resolve => window.setTimeout(resolve, 30));
   }
-  if (session.status !== "connected") return;
+  if (session.status !== "connected" || session.id !== id) return;
 
   const request = ++session.directoryRequest;
   session.loadingFiles = true;
@@ -54,9 +54,9 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
   }
 
   try {
-    const targetPath = path || (await api.resolveRemotePath(session.id, ".").catch(() => "/"));
-    const entries = await api.listDirectory(session.id, targetPath);
-    if (request !== session.directoryRequest) return;
+    const targetPath = path || (await api.resolveRemotePath(id, ".").catch(() => "/"));
+    const entries = await api.listDirectory(id, targetPath);
+    if (request !== session.directoryRequest || state.sessions.get(id) !== session) return;
 
     session.path = targetPath;
     session.filesLoaded = true;
@@ -79,7 +79,7 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
         )
         .join("") || `<div class="empty-files">${escapeHtml(t("files.empty"))}</div>`;
   } catch (error) {
-    if (request !== session.directoryRequest) return;
+    if (request !== session.directoryRequest || state.sessions.get(id) !== session) return;
     const message = friendlyError(error);
     list.innerHTML = `
       <div class="empty-files file-error">

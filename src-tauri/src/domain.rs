@@ -393,6 +393,8 @@ pub enum ConflictPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferTask {
     pub id: String,
+    #[serde(default)]
+    pub revision: u64,
     pub session_id: String,
     pub direction: TransferDirection,
     pub local_path: String,
@@ -416,6 +418,7 @@ pub struct TransferConflict {
     pub file_name: String,
     pub source_size: u64,
     pub target_size: u64,
+    pub target_exists: bool,
     pub source_modified_at: Option<i64>,
     pub target_modified_at: Option<i64>,
     pub part_bytes: u64,

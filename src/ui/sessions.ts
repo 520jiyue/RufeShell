@@ -1,7 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { api, friendlyError, onSessionEvent, onSessionWarning } from "../api.ts";
+import { api, friendlyError, getErrorCode, onSessionEvent, onSessionWarning } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
@@ -32,6 +32,7 @@ let onSessionsChange: () => void = () => {};
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 const resizeTimers = new Map<string, number>();
 const queuedWrites = new Map<string, Uint8Array[]>();
+const pendingClosed = new Set<string>();
 let writeFlushRaf = 0;
 
 function decodeBase64Bytes(base64: string): Uint8Array {
@@ -119,8 +120,17 @@ function updateReconnectUI(session: Session): void {
   if (session.status === "closed") {
     disconnectBtn.classList.add("hidden");
     reconnectBtn.classList.remove("hidden");
+    const max = state.workbench.settings.reconnect_max_attempts;
+    const exhausted = !session.manualClose && session.reconnectAttempts >= max;
+    banner.classList.toggle("hidden", session.reconnectTimer === undefined && !exhausted);
     if (session.reconnectTimer !== undefined) {
-      banner.classList.remove("hidden");
+      $("#reconnect-status-text").textContent = t("reconnect.countdown", {
+        delay: Math.min(16, 2 ** session.reconnectAttempts),
+        attempt: session.reconnectAttempts,
+        max,
+      });
+    } else if (exhausted) {
+      $("#reconnect-status-text").textContent = t("reconnect.maxReached", { max });
     }
   } else if (session.status === "connected") {
     disconnectBtn.classList.remove("hidden");
@@ -129,6 +139,8 @@ function updateReconnectUI(session: Session): void {
   } else {
     disconnectBtn.classList.add("hidden");
     reconnectBtn.classList.add("hidden");
+    banner.classList.remove("hidden");
+    $("#reconnect-status-text").textContent = t("reconnect.reconnecting");
   }
 }
 
@@ -445,7 +457,7 @@ function buildSessionInstance(
     element,
     fileElement,
     metricsElement,
-    status: kind === "local" || isDockerExec ? "connected" : "connecting",
+    status: "connected",
     path: "",
     localPath: "",
     view: "terminal",
@@ -457,6 +469,7 @@ function buildSessionInstance(
     refreshingMetrics: false,
     manualClose: false,
     reconnectAttempts: 0,
+    reconnectGeneration: 0,
     inputBuffer: "",
     recentOutputTail: "",
   };
@@ -464,12 +477,20 @@ function buildSessionInstance(
   attachTerminalInteractions(session);
   state.sessions.set(id, session);
 
-  for (const bytes of state.pendingOutput.get(id) ?? []) {
-    terminal.write(bytes);
-  }
-  state.pendingOutput.delete(id);
+  consumePendingEvents(session);
 
   return session;
+}
+
+function consumePendingEvents(session: Session): void {
+  for (const bytes of state.pendingOutput.get(session.id) ?? []) {
+    session.terminal.write(bytes);
+  }
+  state.pendingOutput.delete(session.id);
+  if (pendingClosed.delete(session.id)) {
+    session.status = "closed";
+    scheduleAutoReconnect(session);
+  }
 }
 
 export function createSession(id: string, profile: Connection): void {
@@ -480,24 +501,6 @@ export function createSession(id: string, profile: Connection): void {
     session.terminal.focus();
   });
   window.setTimeout(() => syncTerminalSize(session), 150);
-
-  void api
-    .sessionStatus(id)
-    .then(status => {
-      if (session.status === "connected" || status !== "connected") return;
-      session.status = status;
-      if (state.activeId === id) {
-        setGlobalStatus(t("common.connected"));
-        updateSessionBadge("connected");
-        updateReconnectUI(session);
-      }
-      requestAnimationFrame(() => syncTerminalSize(session));
-      void loadDirectory(id, session.path);
-      startMetrics(session);
-      renderTabs();
-      onSessionsChange();
-    })
-    .catch(error => notify(friendlyError(error), true));
 }
 
 export async function openLocalTerminalSession(
@@ -576,7 +579,10 @@ function cancelAutoReconnect(session: Session): void {
 }
 
 async function performReconnect(session: Session): Promise<void> {
-  if (session.kind === "local" || session.manualClose || !state.sessions.has(session.id)) return;
+  if (
+    session.kind === "local" || session.isDockerExec || session.manualClose ||
+    session.status !== "closed" || state.sessions.get(session.id) !== session
+  ) return;
 
   const oldId = session.id;
   const timeout =
@@ -584,14 +590,24 @@ async function performReconnect(session: Session): Promise<void> {
     state.workbench.settings.connect_timeout_secs;
 
   session.status = "connecting";
-  updateSessionBadge("connecting");
+  const attempt = ++session.reconnectGeneration;
+  const isCurrent = () => session.reconnectGeneration === attempt && state.sessions.get(oldId) === session;
   renderTabs();
+  onSessionsChange();
   if (state.activeId === session.id) {
-    $("#reconnect-status-text").textContent = t("reconnect.reconnecting");
+    updateSessionBadge("connecting");
+    updateReconnectUI(session);
+    setGlobalStatus(t("common.connectingProgress"));
   }
 
   try {
     const newId = await api.connectSaved(session.profile.id, timeout);
+    if (!isCurrent()) {
+      await api.disconnect(newId);
+      state.pendingOutput.delete(newId);
+      pendingClosed.delete(newId);
+      return;
+    }
     state.sessions.delete(oldId);
     const oldCpu = state.cpuHistory.get(oldId);
     if (oldCpu) {
@@ -612,17 +628,20 @@ async function performReconnect(session: Session): Promise<void> {
 
     session.id = newId;
     session.status = "connected";
-    session.reconnectAttempts = 0;
     cancelAutoReconnect(session);
     state.sessions.set(newId, session);
     if (state.activeId === oldId) {
       state.activeId = newId;
     }
 
-    for (const bytes of state.pendingOutput.get(newId) ?? []) {
-      session.terminal.write(bytes);
+    consumePendingEvents(session);
+    if (session.status !== "connected") {
+      if (state.activeId === newId) activateSession(newId);
+      renderTabs();
+      onSessionsChange();
+      return;
     }
-    state.pendingOutput.delete(newId);
+    session.reconnectAttempts = 0;
 
     session.terminal.write(`\r\n\x1b[32m${t("reconnect.termSuccess")}\x1b[0m\r\n`);
     syncTerminalSize(session);
@@ -638,41 +657,34 @@ async function performReconnect(session: Session): Promise<void> {
     onSessionsChange();
     notify(t("reconnect.notifySuccess", { name: session.profile.name }));
   } catch (error) {
+    if (!isCurrent()) return;
     session.status = "closed";
     const msg = friendlyError(error);
     session.terminal.write(`\r\n\x1b[31m${t("reconnect.termFail", { msg })}\x1b[0m\r\n`);
     scheduleAutoReconnect(session);
+    if (state.activeId === oldId) {
+      updateSessionBadge("closed");
+      updateReconnectUI(session);
+      setGlobalStatus(t("common.sessionClosed"));
+    }
+    renderTabs();
+    onSessionsChange();
   }
 }
 
 function scheduleAutoReconnect(session: Session): void {
-  if (session.kind === "local" || session.isDockerExec) return;
+  if (session.kind === "local" || session.isDockerExec || session.reconnectTimer !== undefined) return;
   const meta = getConnectionMeta(session.profile.id);
   const autoEnabled = meta.auto_reconnect ?? state.workbench.settings.auto_reconnect;
   const maxAttempts = state.workbench.settings.reconnect_max_attempts;
 
   if (session.manualClose || !autoEnabled || session.reconnectAttempts >= maxAttempts) {
     cancelAutoReconnect(session);
-    updateReconnectUI(session);
-    if (session.reconnectAttempts >= maxAttempts && !session.manualClose) {
-      if (state.activeId === session.id) {
-        $("#reconnect-banner").classList.remove("hidden");
-        $("#reconnect-status-text").textContent = t("reconnect.maxReached", { max: maxAttempts });
-      }
-    }
     return;
   }
 
   session.reconnectAttempts += 1;
   const delaySec = Math.min(16, 2 ** session.reconnectAttempts);
-  if (state.activeId === session.id) {
-    $("#reconnect-banner").classList.remove("hidden");
-    $("#reconnect-status-text").textContent = t("reconnect.countdown", {
-      delay: delaySec,
-      attempt: session.reconnectAttempts,
-      max: maxAttempts,
-    });
-  }
   session.terminal.write(
     `\r\n\x1b[33m${t("reconnect.termAttempt", {
       delay: delaySec,
@@ -695,12 +707,15 @@ export async function disconnectSession(id: string): Promise<void> {
   cancelAutoReconnect(session);
 
   try {
-    if (session.status !== "closed") {
+    if (session.status === "connected") {
       await api.disconnect(id);
     }
   } catch (error) {
-    notify(friendlyError(error), true);
-    return;
+    if (getErrorCode(error) !== "session_not_found") {
+      session.manualClose = false;
+      notify(friendlyError(error), true);
+      return;
+    }
   }
 
   if (session.metricsTimer !== undefined) {
@@ -799,7 +814,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
 
   $("#reconnect-btn").addEventListener("click", () => {
     const session = getActiveSession();
-    if (!session) return;
+    if (!session || session.status !== "closed") return;
     session.manualClose = false;
     session.reconnectAttempts = 0;
     cancelAutoReconnect(session);
@@ -808,7 +823,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
 
   $("#reconnect-now").addEventListener("click", () => {
     const session = getActiveSession();
-    if (!session) return;
+    if (!session || session.status !== "closed") return;
     session.manualClose = false;
     cancelAutoReconnect(session);
     void performReconnect(session);
@@ -818,7 +833,13 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
     const session = getActiveSession();
     if (!session) return;
     session.manualClose = true;
+    session.reconnectGeneration++;
+    session.status = "closed";
     cancelAutoReconnect(session);
+    updateSessionBadge("closed");
+    renderTabs();
+    onSessionsChange();
+    setGlobalStatus(t("common.sessionClosed"));
     updateReconnectUI(session);
     notify(t("reconnect.stopped"));
   });
@@ -863,6 +884,13 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
         const pending = state.pendingOutput.get(payload.session_id) ?? [];
         if (pending.length < 512) pending.push(bytes);
         state.pendingOutput.set(payload.session_id, pending);
+      } else if (payload.status === "closed") {
+        const id = payload.session_id;
+        pendingClosed.add(id);
+        window.setTimeout(() => {
+          pendingClosed.delete(id);
+          state.pendingOutput.delete(id);
+        }, 30000);
       }
       return;
     }
@@ -872,12 +900,8 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
       return;
     }
 
+    if (session.status === payload.status) return;
     session.status = payload.status;
-    if (payload.status === "connected" && session.kind === "ssh" && !session.isDockerExec) {
-      requestAnimationFrame(() => syncTerminalSize(session));
-      void loadDirectory(session.id, session.path);
-      startMetrics(session);
-    }
     if (payload.status === "closed") {
       if (session.metricsTimer !== undefined) {
         window.clearInterval(session.metricsTimer);

@@ -45,20 +45,7 @@ pub type ForwardedRegistry = Arc<StdMutex<HashMap<(String, u16), ForwardedTarget
 
 pub struct ClientHandler {
     host_key: String,
-    expected_host_key: Option<String>,
     forwarded: ForwardedRegistry,
-}
-
-fn client_handler(
-    host_key: String,
-    expected_host_key: Option<String>,
-    forwarded: ForwardedRegistry,
-) -> ClientHandler {
-    ClientHandler {
-        host_key,
-        expected_host_key,
-        forwarded,
-    }
 }
 
 impl client::Handler for ClientHandler {
@@ -68,16 +55,15 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let actual = public_key_openssh(&server_public_key.public_key())?;
+        let key = server_public_key.public_key();
+        let actual = public_key_openssh(&key)?;
         if actual != self.host_key {
-            return Err(AppError::Ssh("服务器返回了不一致的主机公钥".into()));
-        }
-        if self
-            .expected_host_key
-            .as_deref()
-            .is_some_and(|expected| expected != actual)
-        {
-            return Ok(false);
+            let mut info = host_key_info(&key, &actual);
+            info.changed = true;
+            info.previous_fingerprint = PublicKey::from_openssh(&self.host_key)
+                .ok()
+                .map(|previous| host_key_fingerprint(&previous));
+            return Err(AppError::HostKeyConfirmation(info));
         }
         Ok(true)
     }
@@ -143,6 +129,7 @@ struct Session {
     terminal: Mutex<Option<TerminalWriter>>,
     sftp: Mutex<Option<Arc<SftpSession>>>,
     events: broadcast::Sender<SessionEvent>,
+    initial_events: StdMutex<Option<broadcast::Receiver<SessionEvent>>>,
     cpu_sample: StdMutex<Option<(u64, u64)>>,
     profile: ConnectionProfile,
     password: Option<String>,
@@ -229,9 +216,8 @@ impl SessionManager {
         expected_host_key: Option<String>,
         timeout_secs: u64,
     ) -> Result<String, AppError> {
-        let (events, _) = broadcast::channel(512);
+        let host_key = expected_host_key.ok_or(AppError::HostKeyUnknown)?;
         let id = Uuid::new_v4().to_string();
-        emit(&events, &id, SessionStatus::Connecting, None);
         let config = Arc::new(client::Config {
             inactivity_timeout: None,
             keepalive_interval: Some(Duration::from_secs(20)),
@@ -240,23 +226,20 @@ impl SessionManager {
         });
         let address = (profile.host.as_str(), profile.port);
         let forwarded: ForwardedRegistry = Arc::new(StdMutex::new(HashMap::new()));
-        let handler = client_handler(
-            expected_host_key.clone().unwrap_or_default(),
-            expected_host_key.clone(),
-            forwarded.clone(),
-        );
+        let handler = ClientHandler {
+            host_key: host_key.clone(),
+            forwarded: forwarded.clone(),
+        };
         let connect_timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
-        let mut handle = tokio::time::timeout(
-            connect_timeout,
-            client::connect(config, address, handler),
-        )
-        .await
-        .map_err(|_| AppError::Ssh(format!("连接超时（{} 秒），请检查主机或网络", connect_timeout.as_secs())))?
-        .map_err(|error| AppError::Ssh(error.to_string()))?;
-        if expected_host_key.is_none() {
-            return Err(AppError::Ssh("缺少已确认的主机公钥".into()));
-        }
-        emit(&events, &id, SessionStatus::Authenticating, None);
+        let mut handle =
+            tokio::time::timeout(connect_timeout, client::connect(config, address, handler))
+                .await
+                .map_err(|_| {
+                    AppError::Ssh(format!(
+                        "连接超时（{} 秒），请检查主机或网络",
+                        connect_timeout.as_secs()
+                    ))
+                })??;
 
         authenticate_client(&mut handle, &profile, password.as_deref()).await?;
 
@@ -269,15 +252,18 @@ impl SessionManager {
         wait_for_request(&mut terminal, "Shell").await?;
         let (reader, writer) = terminal.split();
         let handle = Arc::new(Mutex::new(handle));
+        // Keep the shell prompt until the command has returned and the first listener attaches.
+        let (events, receiver) = broadcast::channel(512);
         let session = Arc::new(Session {
             handle,
             terminal: Mutex::new(Some(writer)),
             sftp: Mutex::new(None),
             events: events.clone(),
+            initial_events: StdMutex::new(Some(receiver)),
             cpu_sample: StdMutex::new(None),
             profile,
             password,
-            host_key: expected_host_key.expect("已验证主机公钥"),
+            host_key,
             monitor: Mutex::new(None),
             forwarded,
             close_channel_only: false,
@@ -292,17 +278,20 @@ impl SessionManager {
     }
 
     pub fn subscribe(&self, id: &str) -> Result<broadcast::Receiver<SessionEvent>, AppError> {
-        let receiver = self.subscribe_events(id)?;
-        let session = self.get(id)?;
-        emit(&session.events, id, SessionStatus::Connected, None);
-        Ok(receiver)
+        self.subscribe_events(id)
     }
 
     pub fn subscribe_events(
         &self,
         id: &str,
     ) -> Result<broadcast::Receiver<SessionEvent>, AppError> {
-        Ok(self.get(id)?.events.subscribe())
+        let session = self.get(id)?;
+        let initial = session
+            .initial_events
+            .lock()
+            .expect("会话事件锁不可用")
+            .take();
+        Ok(initial.unwrap_or_else(|| session.events.subscribe()))
     }
 
     pub fn status(&self, id: &str) -> Result<SessionStatus, AppError> {
@@ -356,6 +345,7 @@ impl SessionManager {
             terminal: Mutex::new(Some(writer)),
             sftp: Mutex::new(None),
             events: events.clone(),
+            initial_events: StdMutex::new(None),
             cpu_sample: StdMutex::new(None),
             profile: parent.profile.clone(),
             password: parent.password.clone(),
@@ -387,12 +377,13 @@ impl SessionManager {
             emit(&session.events, id, SessionStatus::Closed, None);
             return Ok(());
         }
-        session
+        // A peer that already closed the transport cannot receive a disconnect packet.
+        let _ = session
             .handle
             .lock()
             .await
             .disconnect(Disconnect::ByApplication, "用户关闭会话", "zh-CN")
-            .await?;
+            .await;
         session.monitor.lock().await.take();
         emit(&session.events, id, SessionStatus::Closed, None);
         Ok(())
@@ -608,11 +599,10 @@ impl SessionManager {
             nodelay: true,
             ..Default::default()
         });
-        let handler = client_handler(
-            session.host_key.clone(),
-            Some(session.host_key.clone()),
-            Arc::new(StdMutex::new(HashMap::new())),
-        );
+        let handler = ClientHandler {
+            host_key: session.host_key.clone(),
+            forwarded: Arc::new(StdMutex::new(HashMap::new())),
+        };
         let mut handle = tokio::time::timeout(
             Duration::from_secs(8),
             client::connect(
@@ -1258,8 +1248,7 @@ async fn authenticate_client(
 ) -> Result<(), AppError> {
     let authenticated = match profile.auth {
         AuthKind::Password => {
-            let password =
-                secret.ok_or_else(|| AppError::Credential("密码未保存或无法读取".into()))?;
+            let password = secret.ok_or(AppError::PasswordRequired)?;
             handle
                 .authenticate_password(&profile.username, password)
                 .await?

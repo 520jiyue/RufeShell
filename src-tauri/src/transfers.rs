@@ -29,12 +29,73 @@ struct TransferRuntime {
     task: StdMutex<TransferTask>,
     paused: AtomicBool,
     cancelled: AtomicBool,
+    has_partial: AtomicBool,
     verify_checksum: bool,
 }
 
 impl TransferRuntime {
+    fn new(task: TransferTask, verify_checksum: bool) -> Self {
+        Self {
+            task: StdMutex::new(task),
+            paused: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            has_partial: AtomicBool::new(false),
+            verify_checksum,
+        }
+    }
+
     fn snapshot(&self) -> TransferTask {
         self.task.lock().expect("传输任务锁").clone()
+    }
+
+    fn start(&self) -> bool {
+        let mut task = self.task.lock().expect("传输任务锁");
+        if task.status != TransferStatus::Queued {
+            return false;
+        }
+        task.status = TransferStatus::Running;
+        task.revision += 1;
+        true
+    }
+
+    fn requeue(&self) -> bool {
+        let mut task = self.task.lock().expect("传输任务锁");
+        if !matches!(task.status, TransferStatus::Paused | TransferStatus::Failed) {
+            return false;
+        }
+        self.paused.store(false, Ordering::Relaxed);
+        self.cancelled.store(false, Ordering::Relaxed);
+        task.status = TransferStatus::Queued;
+        task.error = None;
+        task.checksum_verified = None;
+        task.checksum_detail = None;
+        task.revision += 1;
+        true
+    }
+
+    fn cancel(&self) {
+        let mut task = self.task.lock().expect("传输任务锁");
+        self.cancelled.store(true, Ordering::Relaxed);
+        if matches!(
+            task.status,
+            TransferStatus::Queued | TransferStatus::Paused | TransferStatus::Failed
+        ) {
+            task.status = TransferStatus::Cancelled;
+            task.error = None;
+            task.revision += 1;
+        }
+    }
+
+    fn record_checksum(&self, verified: Option<bool>, detail: String) -> Result<(), AppError> {
+        let mut task = self.task.lock().expect("传输任务锁");
+        task.checksum_verified = verified;
+        task.checksum_detail = Some(detail);
+        if verified == Some(false) {
+            return Err(AppError::Validation(
+                "SHA-256 校验失败，已保留原文件".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -94,23 +155,21 @@ impl TransferManager {
                     let remote_meta = optional_remote_metadata(&sftp, &remote_path).await?;
                     let part_path = format!("{remote_path}{PART_SUFFIX}");
                     let part_meta = optional_remote_metadata(&sftp, &part_path).await?;
-                    let part_bytes = part_meta.and_then(|m| m.size).unwrap_or(0);
-                    if remote_meta.is_some() || part_bytes > 0 {
+                    if remote_meta.is_some() || part_meta.is_some() {
                         conflicts.push(TransferConflict {
                             local_path,
                             remote_path,
                             file_name,
                             source_size: local_meta.len(),
+                            target_exists: remote_meta.is_some(),
                             target_size: remote_meta.as_ref().and_then(|m| m.size).unwrap_or(0),
                             source_modified_at: local_meta
                                 .modified()
                                 .ok()
                                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                                 .map(|d| d.as_secs() as i64),
-                            target_modified_at: remote_meta
-                                .and_then(|m| m.mtime)
-                                .map(i64::from),
-                            part_bytes,
+                            target_modified_at: remote_meta.and_then(|m| m.mtime).map(i64::from),
+                            part_bytes: part_meta.and_then(|m| m.size).unwrap_or(0),
                         });
                     }
                 }
@@ -120,25 +179,22 @@ impl TransferManager {
                         continue;
                     }
                     let local = Path::new(&local_path);
-                    let part_path = PathBuf::from(format!("{local_path}{PART_SUFFIX}"));
-                    let part_bytes = tokio::fs::metadata(&part_path)
-                        .await
-                        .map(|m| m.len())
-                        .unwrap_or(0);
-                    if local.exists() || part_bytes > 0 {
+                    let part_path = local_part_path(local);
+                    if local.try_exists()? || part_path.try_exists()? {
                         let local_meta = tokio::fs::metadata(local).await.ok();
                         conflicts.push(TransferConflict {
                             local_path,
                             remote_path,
                             file_name,
                             source_size: remote_meta.size.unwrap_or(0),
+                            target_exists: local_meta.is_some(),
                             target_size: local_meta.as_ref().map_or(0, |m| m.len()),
                             source_modified_at: remote_meta.mtime.map(i64::from),
                             target_modified_at: local_meta
                                 .and_then(|m| m.modified().ok())
                                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                                 .map(|d| d.as_secs() as i64),
-                            part_bytes,
+                            part_bytes: tokio::fs::metadata(part_path).await.map_or(0, |m| m.len()),
                         });
                     }
                 }
@@ -170,6 +226,7 @@ impl TransferManager {
         let id = Uuid::new_v4().to_string();
         let task = TransferTask {
             id: id.clone(),
+            revision: 0,
             session_id,
             direction,
             local_path,
@@ -186,18 +243,19 @@ impl TransferManager {
             conflict_policy,
         };
 
-        let runtime = Arc::new(TransferRuntime {
-            task: StdMutex::new(task.clone()),
-            paused: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
-            verify_checksum,
-        });
+        let runtime = Arc::new(TransferRuntime::new(task.clone(), verify_checksum));
 
-        self.tasks
-            .lock()
-            .expect("传输列表锁")
-            .insert(id.clone(), runtime.clone());
-        self.order.lock().expect("传输顺序锁").push(id);
+        {
+            let mut tasks = self.tasks.lock().expect("传输列表锁");
+            if matches!(
+                task.conflict_policy,
+                ConflictPolicy::Overwrite | ConflictPolicy::Resume
+            ) {
+                check_destination(&tasks, &task)?;
+            }
+            tasks.insert(id.clone(), runtime.clone());
+            self.order.lock().expect("传输顺序锁").push(id);
+        }
 
         emit_task(&app, &runtime);
         spawn_transfer_task(run_transfer(app, sessions, runtime));
@@ -240,10 +298,12 @@ impl TransferManager {
                         let path = entry.path();
                         let name = entry.file_name().to_string_lossy().into_owned();
                         let target_remote = format!("{curr_remote}/{name}");
-                        if path.is_dir() {
+                        let file_type = entry.file_type().await?;
+                        if file_type.is_dir() {
                             ensure_remote_dir(&sftp, &target_remote).await?;
                             stack.push((path, target_remote));
-                        } else if path.is_file() {
+                        } else if file_type.is_file() || (file_type.is_symlink() && path.is_file())
+                        {
                             created.push(self.enqueue_file(
                                 app.clone(),
                                 sessions.clone(),
@@ -260,7 +320,12 @@ impl TransferManager {
             }
             TransferDirection::Download => {
                 let remote_clean = remote_dir.trim_end_matches('/');
-                let dir_name = remote_clean.rsplit('/').next().unwrap_or("download");
+                let remote_clean = if remote_clean.is_empty() {
+                    "/"
+                } else {
+                    remote_clean
+                };
+                let dir_name = remote_clean.rsplit('/').next().unwrap_or_default();
                 let local_root = PathBuf::from(&local_dir).join(dir_name);
                 tokio::fs::create_dir_all(&local_root).await?;
 
@@ -298,10 +363,19 @@ impl TransferManager {
 
     pub fn pause(&self, app: &AppHandle, id: &str) -> Result<TransferTask, AppError> {
         let rt = self.get(id)?;
-        rt.paused.store(true, Ordering::Relaxed);
-        let snap = rt.snapshot();
+        {
+            let mut task = rt.task.lock().expect("传输任务锁");
+            match task.status {
+                TransferStatus::Queued => {
+                    task.status = TransferStatus::Paused;
+                    task.revision += 1;
+                }
+                TransferStatus::Running => rt.paused.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+        }
         emit_task(app, &rt);
-        Ok(snap)
+        Ok(rt.snapshot())
     }
 
     pub fn resume(
@@ -310,17 +384,18 @@ impl TransferManager {
         sessions: Arc<SessionManager>,
         id: &str,
     ) -> Result<TransferTask, AppError> {
-        let rt = self.get(id)?;
-        let status = rt.snapshot().status;
-        if status == TransferStatus::Paused || status == TransferStatus::Failed {
-            rt.paused.store(false, Ordering::Relaxed);
-            rt.cancelled.store(false, Ordering::Relaxed);
-            {
-                let mut guard = rt.task.lock().expect("传输任务锁");
-                guard.status = TransferStatus::Queued;
-                guard.error = None;
-                guard.conflict_policy = ConflictPolicy::Resume;
-            }
+        let tasks = self.tasks.lock().expect("传输列表锁");
+        let rt = tasks
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::Validation("传输任务不存在".into()))?;
+        let task = rt.snapshot();
+        if matches!(task.status, TransferStatus::Paused | TransferStatus::Failed) {
+            check_destination(&tasks, &task)?;
+        }
+        let requeued = rt.requeue();
+        drop(tasks);
+        if requeued {
             emit_task(&app, &rt);
             spawn_transfer_task(run_transfer(app, sessions, rt.clone()));
         }
@@ -329,16 +404,7 @@ impl TransferManager {
 
     pub fn cancel(&self, app: &AppHandle, id: &str) -> Result<TransferTask, AppError> {
         let rt = self.get(id)?;
-        rt.cancelled.store(true, Ordering::Relaxed);
-        {
-            let mut guard = rt.task.lock().expect("传输任务锁");
-            if matches!(
-                guard.status,
-                TransferStatus::Queued | TransferStatus::Paused
-            ) {
-                guard.status = TransferStatus::Cancelled;
-            }
-        }
+        rt.cancel();
         let snap = rt.snapshot();
         emit_task(app, &rt);
         Ok(snap)
@@ -374,6 +440,41 @@ impl TransferManager {
             .cloned()
             .ok_or_else(|| AppError::Validation("传输任务不存在".into()))
     }
+}
+
+// The task map stays locked through registration or requeue. Only overwrite and resume
+// can reuse a pre-existing part file. Other new transfers open their parts exclusively.
+fn check_destination(
+    tasks: &HashMap<String, Arc<TransferRuntime>>,
+    task: &TransferTask,
+) -> Result<(), AppError> {
+    for (id, runtime) in tasks {
+        if id == &task.id {
+            continue;
+        }
+        let other = runtime.task.lock().expect("传输任务锁");
+        if !matches!(
+            other.status,
+            TransferStatus::Queued | TransferStatus::Running | TransferStatus::Paused
+        ) {
+            continue;
+        }
+        let same_target = match (&task.direction, &other.direction) {
+            (TransferDirection::Download, TransferDirection::Download) => {
+                Path::new(&task.local_path) == Path::new(&other.local_path)
+            }
+            (TransferDirection::Upload, TransferDirection::Upload) => {
+                task.session_id == other.session_id && task.remote_path == other.remote_path
+            }
+            _ => false,
+        };
+        if same_target {
+            return Err(AppError::Validation(
+                "已有传输任务正在使用此目标文件".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn optional_remote_metadata(
@@ -412,15 +513,9 @@ where
     tauri::async_runtime::spawn(future);
 }
 
-async fn run_transfer(
-    app: AppHandle,
-    sessions: Arc<SessionManager>,
-    rt: Arc<TransferRuntime>,
-) {
-    {
-        let mut guard = rt.task.lock().expect("传输任务锁");
-        guard.status = TransferStatus::Running;
-        guard.error = None;
+async fn run_transfer(app: AppHandle, sessions: Arc<SessionManager>, rt: Arc<TransferRuntime>) {
+    if !rt.start() {
+        return;
     }
     emit_task(&app, &rt);
 
@@ -433,7 +528,13 @@ async fn run_transfer(
     match result {
         Ok(final_status) => {
             let mut guard = rt.task.lock().expect("传输任务锁");
-            guard.status = final_status;
+            guard.status =
+                if final_status == TransferStatus::Paused && rt.cancelled.load(Ordering::Relaxed) {
+                    TransferStatus::Cancelled
+                } else {
+                    final_status
+                };
+            guard.revision += 1;
             guard.speed_bps = 0;
             guard.eta_seconds = None;
         }
@@ -442,6 +543,7 @@ async fn run_transfer(
                 sessions.invalidate_sftp(&snap.session_id).await;
             }
             let mut guard = rt.task.lock().expect("传输任务锁");
+            guard.revision += 1;
             guard.status = if rt.cancelled.load(Ordering::Relaxed) {
                 TransferStatus::Cancelled
             } else if rt.paused.load(Ordering::Relaxed) {
@@ -476,12 +578,18 @@ async fn execute_upload(
     }
 
     let mut target_remote = snap.remote_path.clone();
-    let exists = sftp.try_exists(&target_remote).await?;
-    if exists {
+    let mut target = optional_remote_metadata(&sftp, &target_remote).await?;
+    let mut part =
+        optional_remote_metadata(&sftp, &format!("{target_remote}{PART_SUFFIX}")).await?;
+    let resume = rt.has_partial.load(Ordering::Relaxed)
+        || matches!(snap.conflict_policy, ConflictPolicy::Resume);
+    if target.is_some() || (!resume && part.is_some()) {
         match snap.conflict_policy {
             ConflictPolicy::Skip => return Ok(TransferStatus::Completed),
             ConflictPolicy::Rename => {
                 target_remote = next_remote_name(&sftp, &target_remote).await?;
+                target = None;
+                part = None;
                 rt.task.lock().expect("传输任务锁").remote_path = target_remote.clone();
             }
             ConflictPolicy::Ask => {
@@ -491,15 +599,15 @@ async fn execute_upload(
         }
     }
 
-    let part_remote = format!("{target_remote}{PART_SUFFIX}");
-    let mut resume_offset = 0u64;
-    if matches!(snap.conflict_policy, ConflictPolicy::Resume) && sftp.try_exists(&part_remote).await?
-    {
-        let part_len = sftp.metadata(&part_remote).await?.size.unwrap_or(0);
-        if part_len < total {
-            resume_offset = part_len;
-        }
+    if target.is_some_and(|meta| meta.file_type().is_dir()) {
+        return Err(AppError::Validation("不能用文件覆盖远端目录".into()));
     }
+    let part_remote = format!("{target_remote}{PART_SUFFIX}");
+    let resume_offset = part
+        .as_ref()
+        .and_then(|meta| meta.size)
+        .filter(|&size| resume && size < total)
+        .unwrap_or(0);
 
     let mut local_file = tokio::fs::File::open(&snap.local_path).await?;
     let mut remote_file = if resume_offset > 0 {
@@ -508,16 +616,17 @@ async fn execute_upload(
         f.seek(SeekFrom::Start(resume_offset)).await?;
         f
     } else {
-        if sftp.try_exists(&part_remote).await? {
-            let _ = sftp.remove_file(&part_remote).await;
+        if part.is_some() {
+            sftp.remove_file(&part_remote).await?;
         }
         sftp.open_with_flags(
             &part_remote,
-            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
         )
         .await?
     };
 
+    rt.has_partial.store(true, Ordering::Relaxed);
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
@@ -550,24 +659,26 @@ async fn execute_upload(
 
     remote_file.close().await?;
 
-    if !sftp.posix_rename(&part_remote, &target_remote).await? {
-        if sftp.try_exists(&target_remote).await? {
-            sftp.remove_file(&target_remote).await?;
-        }
-        sftp.rename(&part_remote, &target_remote).await?;
+    if transferred != total {
+        return Err(AppError::Io("上传期间源文件大小发生变化".into()));
     }
-
-    update_progress(rt, total, total, resume_offset, started);
+    update_progress(rt, transferred, total, resume_offset, started);
 
     if rt.verify_checksum {
         let local_hash = sha256_local_file(&snap.local_path).await?;
         let (verified, detail) =
-            verify_remote_sha256(sessions, &snap.session_id, &target_remote, &local_hash).await;
-        let mut guard = rt.task.lock().expect("传输任务锁");
-        guard.checksum_verified = verified;
-        guard.checksum_detail = Some(detail);
+            verify_remote_sha256(sessions, &snap.session_id, &part_remote, &local_hash).await;
+        rt.record_checksum(verified, detail)?;
     }
 
+    if rt.cancelled.load(Ordering::Relaxed) {
+        let _ = sftp.remove_file(&part_remote).await;
+        return Ok(TransferStatus::Cancelled);
+    }
+    if rt.paused.load(Ordering::Relaxed) {
+        return Ok(TransferStatus::Paused);
+    }
+    commit_upload(&sftp, &part_remote, &target_remote, &snap.conflict_policy).await?;
     Ok(TransferStatus::Completed)
 }
 
@@ -587,29 +698,22 @@ async fn execute_download(
         rt.task.lock().expect("传输任务锁").total_bytes = total;
     }
 
-    let mut target_local = PathBuf::from(&snap.local_path);
-    if target_local.exists() {
-        match snap.conflict_policy {
-            ConflictPolicy::Skip => return Ok(TransferStatus::Completed),
-            ConflictPolicy::Rename => {
-                target_local = next_local_name(&target_local);
-                rt.task.lock().expect("传输任务锁").local_path =
-                    target_local.to_string_lossy().into_owned();
-            }
-            ConflictPolicy::Ask => {
-                return Err(AppError::Validation("本地目标已存在，未执行覆盖".into()));
-            }
-            ConflictPolicy::Overwrite | ConflictPolicy::Resume => {}
-        }
-    }
+    let resume = rt.has_partial.load(Ordering::Relaxed)
+        || matches!(snap.conflict_policy, ConflictPolicy::Resume);
+    let Some(target_local) =
+        download_target(Path::new(&snap.local_path), &snap.conflict_policy, resume)?
+    else {
+        return Ok(TransferStatus::Completed);
+    };
+    rt.task.lock().expect("传输任务锁").local_path = target_local.to_string_lossy().into_owned();
 
     if let Some(parent) = target_local.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    let part_local = PathBuf::from(format!("{}{PART_SUFFIX}", target_local.to_string_lossy()));
+    let part_local = local_part_path(&target_local);
     let mut resume_offset = 0u64;
-    if matches!(snap.conflict_policy, ConflictPolicy::Resume) && part_local.exists() {
+    if resume && part_local.try_exists()? {
         let part_len = tokio::fs::metadata(&part_local).await?.len();
         if part_len < total {
             resume_offset = part_len;
@@ -628,10 +732,13 @@ async fn execute_download(
             .await?;
         f.seek(SeekFrom::Start(resume_offset)).await?;
         f
-    } else {
+    } else if resume || matches!(snap.conflict_policy, ConflictPolicy::Overwrite) {
         tokio::fs::File::create(&part_local).await?
+    } else {
+        tokio::fs::File::create_new(&part_local).await?
     };
 
+    rt.has_partial.store(true, Ordering::Relaxed);
     let mut transferred = resume_offset;
     let started = Instant::now();
     let mut last_emit = Instant::now();
@@ -667,22 +774,29 @@ async fn execute_download(
     drop(local_file);
     let _ = remote_file.close().await;
 
-    if target_local.exists() {
-        tokio::fs::remove_file(&target_local).await?;
+    if remote_meta
+        .size
+        .is_some_and(|expected| transferred != expected)
+    {
+        return Err(AppError::Sftp("下载字节数与远端文件大小不一致".into()));
     }
-    tokio::fs::rename(&part_local, &target_local).await?;
-
     update_progress(rt, transferred, total, resume_offset, started);
 
     if rt.verify_checksum {
-        let local_hash = sha256_local_file(&target_local.to_string_lossy()).await?;
+        let local_hash = sha256_local_file(&part_local.to_string_lossy()).await?;
         let (verified, detail) =
             verify_remote_sha256(sessions, &snap.session_id, &snap.remote_path, &local_hash).await;
-        let mut guard = rt.task.lock().expect("传输任务锁");
-        guard.checksum_verified = verified;
-        guard.checksum_detail = Some(detail);
+        rt.record_checksum(verified, detail)?;
     }
 
+    if rt.cancelled.load(Ordering::Relaxed) {
+        let _ = tokio::fs::remove_file(&part_local).await;
+        return Ok(TransferStatus::Cancelled);
+    }
+    if rt.paused.load(Ordering::Relaxed) {
+        return Ok(TransferStatus::Paused);
+    }
+    commit_download(&part_local, &target_local, &snap.conflict_policy).await?;
     Ok(TransferStatus::Completed)
 }
 
@@ -700,19 +814,72 @@ fn update_progress(
     let eta = remaining.checked_div(speed);
 
     let mut guard = rt.task.lock().expect("传输任务锁");
+    guard.revision += 1;
     guard.transferred_bytes = transferred;
     guard.speed_bps = speed;
     guard.eta_seconds = eta;
+}
+
+async fn commit_upload(
+    sftp: &russh_sftp::client::SftpSession,
+    part: &str,
+    target: &str,
+    policy: &ConflictPolicy,
+) -> Result<(), AppError> {
+    if !matches!(policy, ConflictPolicy::Overwrite | ConflictPolicy::Resume) {
+        if sftp.try_exists(target).await? {
+            return Err(AppError::Validation("远端目标已存在，未执行覆盖".into()));
+        }
+        sftp.rename(part, target).await?;
+        return Ok(());
+    }
+    if sftp.posix_rename(part, target).await? {
+        return Ok(());
+    }
+    // SFTP v3 rename cannot replace an existing file. Keep the previous copy until commit.
+    let Some(existing) = optional_remote_metadata(sftp, target).await? else {
+        sftp.rename(part, target).await?;
+        return Ok(());
+    };
+    if existing.file_type().is_dir() {
+        return Err(AppError::Validation("不能用文件覆盖远端目录".into()));
+    }
+    let backup = format!("{target}.{}.bak", Uuid::new_v4().simple());
+    sftp.rename(target, &backup).await?;
+    if let Err(error) = sftp.rename(part, target).await {
+        if let Err(restore) = sftp.rename(&backup, target).await {
+            return Err(AppError::Sftp(format!(
+                "替换失败：{error}，还原失败：{restore}，原文件备份在 {backup}"
+            )));
+        }
+        return Err(error.into());
+    }
+    sftp.remove_file(&backup)
+        .await
+        .map_err(|error| AppError::Sftp(format!("文件已上传，清理备份 {backup} 失败：{error}")))
+}
+
+async fn commit_download(
+    part: &Path,
+    target: &Path,
+    policy: &ConflictPolicy,
+) -> Result<(), AppError> {
+    if !matches!(policy, ConflictPolicy::Overwrite | ConflictPolicy::Resume)
+        && target.try_exists()?
+    {
+        return Err(AppError::Validation("本地目标已存在，未执行覆盖".into()));
+    }
+    // The part file is a sibling. Rename replaces the destination without deleting it first.
+    tokio::fs::rename(part, target).await?;
+    Ok(())
 }
 
 async fn next_remote_name(
     sftp: &russh_sftp::client::SftpSession,
     path: &str,
 ) -> Result<String, AppError> {
-    let (dir, filename) = match path.rsplit_once('/') {
-        Some((d, f)) => (d, f),
-        None => ("", path),
-    };
+    let filename = path.rsplit('/').next().unwrap_or_default();
+    let dir = &path[..path.len() - filename.len()];
     let (stem, ext) = match filename.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s, Some(e)),
         _ => (filename, None),
@@ -722,19 +889,42 @@ async fn next_remote_name(
             Some(e) => format!("{stem} ({index}).{e}"),
             None => format!("{stem} ({index})"),
         };
-        let candidate = if dir.is_empty() {
-            format!("/{candidate_name}")
-        } else {
-            format!("{dir}/{candidate_name}")
-        };
-        if !sftp.try_exists(&candidate).await? {
+        let candidate = format!("{dir}{candidate_name}");
+        if !sftp.try_exists(&candidate).await?
+            && !sftp.try_exists(format!("{candidate}{PART_SUFFIX}")).await?
+        {
             return Ok(candidate);
         }
     }
     Err(AppError::Validation("无法生成不冲突的文件名".into()))
 }
 
-fn next_local_name(path: &Path) -> PathBuf {
+fn local_part_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(PART_SUFFIX);
+    PathBuf::from(name)
+}
+
+fn download_target(
+    path: &Path,
+    policy: &ConflictPolicy,
+    resume: bool,
+) -> Result<Option<PathBuf>, AppError> {
+    let conflict = path.try_exists()? || (!resume && local_part_path(path).try_exists()?);
+    if !conflict {
+        return Ok(Some(path.to_owned()));
+    }
+    match policy {
+        ConflictPolicy::Skip => return Ok(None),
+        ConflictPolicy::Ask => {
+            return Err(AppError::Validation("本地目标已存在，未执行覆盖".into()))
+        }
+        ConflictPolicy::Overwrite | ConflictPolicy::Resume if path.is_dir() => {
+            return Err(AppError::Validation("不能用文件覆盖本地目录".into()));
+        }
+        ConflictPolicy::Overwrite | ConflictPolicy::Resume => return Ok(Some(path.to_owned())),
+        ConflictPolicy::Rename => {}
+    }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
     let ext = path.extension().and_then(|e| e.to_str());
@@ -744,11 +934,11 @@ fn next_local_name(path: &Path) -> PathBuf {
             None => format!("{stem} ({index})"),
         };
         let candidate = parent.join(name);
-        if !candidate.exists() {
-            return candidate;
+        if !candidate.try_exists()? && !local_part_path(&candidate).try_exists()? {
+            return Ok(Some(candidate));
         }
     }
-    path.to_path_buf()
+    Err(AppError::Validation("无法生成不冲突的文件名".into()))
 }
 
 async fn sha256_local_file(path: &str) -> Result<String, AppError> {
@@ -797,7 +987,10 @@ async fn verify_remote_sha256(
                     );
                 }
             }
-            (None, format!("本地 SHA-256: {}…（远端无校验工具）", &local_hash[..10]))
+            (
+                None,
+                format!("本地 SHA-256: {}…（远端无校验工具）", &local_hash[..10]),
+            )
         }
         Err(_) => (None, format!("本地 SHA-256: {}…", &local_hash[..10])),
     }
@@ -807,6 +1000,172 @@ async fn verify_remote_sha256(
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    fn runtime(status: TransferStatus) -> TransferRuntime {
+        TransferRuntime::new(
+            TransferTask {
+                id: "transfer".into(),
+                revision: 0,
+                session_id: "session".into(),
+                direction: TransferDirection::Download,
+                local_path: "file.txt".into(),
+                remote_path: "/file.txt".into(),
+                file_name: "file.txt".into(),
+                total_bytes: 0,
+                transferred_bytes: 0,
+                speed_bps: 0,
+                eta_seconds: None,
+                status,
+                error: None,
+                checksum_verified: None,
+                checksum_detail: None,
+                conflict_policy: ConflictPolicy::Rename,
+            },
+            true,
+        )
+    }
+
+    #[test]
+    fn paused_download_reserves_its_part_across_sessions() {
+        let active = Arc::new(runtime(TransferStatus::Paused));
+        let mut task = active.snapshot();
+        let tasks = HashMap::from([(task.id.clone(), active.clone())]);
+        assert!(check_destination(&tasks, &task).is_ok());
+        task.id = "second".into();
+        task.session_id = "another session".into();
+        assert!(check_destination(&tasks, &task).is_err());
+        active.cancel();
+        assert!(check_destination(&tasks, &task).is_ok());
+    }
+
+    #[test]
+    fn cancellation_prevents_queued_and_failed_tasks_from_starting() {
+        for status in [
+            TransferStatus::Queued,
+            TransferStatus::Failed,
+            TransferStatus::Paused,
+        ] {
+            let rt = runtime(status);
+            rt.cancel();
+            assert!(!rt.start());
+            assert!(!rt.requeue());
+            assert_eq!(rt.snapshot().status, TransferStatus::Cancelled);
+        }
+    }
+
+    #[test]
+    fn retry_claims_one_worker_and_preserves_the_conflict_choice() {
+        let rt = runtime(TransferStatus::Failed);
+        assert!(rt.record_checksum(Some(false), "mismatch".into()).is_err());
+        assert!(rt.requeue());
+        assert!(!rt.requeue());
+        let queued = rt.snapshot();
+        assert_eq!(queued.checksum_verified, None);
+        assert!(matches!(queued.conflict_policy, ConflictPolicy::Rename));
+        assert!(rt.start());
+        assert!(!rt.start());
+        assert!(rt.snapshot().revision > queued.revision);
+    }
+
+    #[test]
+    fn partial_only_conflicts_honor_skip_rename_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("file.txt");
+        std::fs::write(local_part_path(&target), b"incomplete").unwrap();
+        std::fs::write(dir.path().join("file (1).txt.fps.part"), b"other").unwrap();
+        assert_eq!(
+            download_target(&target, &ConflictPolicy::Skip, false).unwrap(),
+            None
+        );
+        assert!(download_target(&target, &ConflictPolicy::Ask, false).is_err());
+        assert_eq!(
+            download_target(&target, &ConflictPolicy::Rename, false).unwrap(),
+            Some(dir.path().join("file (2).txt"))
+        );
+        assert_eq!(
+            download_target(&target, &ConflictPolicy::Resume, true).unwrap(),
+            Some(target)
+        );
+    }
+
+    #[tokio::test]
+    async fn sftp_v3_restores_existing_target_when_replacement_fails() {
+        use russh_sftp::protocol::{Attrs, FileAttributes, Status, StatusCode};
+
+        struct TestServer(Arc<StdMutex<HashMap<String, String>>>);
+
+        impl russh_sftp::server::Handler for TestServer {
+            type Error = StatusCode;
+
+            fn unimplemented(&self) -> Self::Error {
+                StatusCode::OpUnsupported
+            }
+
+            async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
+                if !self.0.lock().unwrap().contains_key(&path) {
+                    return Err(StatusCode::NoSuchFile);
+                }
+                let mut attrs = FileAttributes::default();
+                attrs.set_regular(true);
+                Ok(Attrs { id, attrs })
+            }
+
+            async fn rename(
+                &mut self,
+                id: u32,
+                from: String,
+                to: String,
+            ) -> Result<Status, StatusCode> {
+                if from == "file.fps.part" {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                let mut files = self.0.lock().unwrap();
+                let content = files.remove(&from).ok_or(StatusCode::NoSuchFile)?;
+                files.insert(to, content);
+                Ok(Status {
+                    id,
+                    status_code: StatusCode::Ok,
+                    error_message: String::new(),
+                    language_tag: String::new(),
+                })
+            }
+        }
+
+        let original = HashMap::from([
+            ("file".to_owned(), "original".to_owned()),
+            ("file.fps.part".to_owned(), "new".to_owned()),
+        ]);
+        let files = Arc::new(StdMutex::new(original.clone()));
+        let (client, server) = tokio::io::duplex(4096);
+        russh_sftp::server::run(server, TestServer(files.clone())).await;
+        let sftp = russh_sftp::client::SftpSession::new(client).await.unwrap();
+        let result =
+            commit_upload(&sftp, "file.fps.part", "file", &ConflictPolicy::Overwrite).await;
+        assert!(matches!(result, Err(AppError::Sftp(_))));
+        assert_eq!(*files.lock().unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn download_replaces_only_on_success_and_with_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("file.txt");
+        let part = local_part_path(&target);
+        std::fs::write(&target, b"original").unwrap();
+        assert!(commit_download(&part, &target, &ConflictPolicy::Overwrite)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::write(&part, b"new").unwrap();
+        assert!(commit_download(&part, &target, &ConflictPolicy::Rename)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        commit_download(&part, &target, &ConflictPolicy::Overwrite)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists());
+    }
 
     #[test]
     fn spawn_transfer_task_succeeds_outside_tokio_runtime() {

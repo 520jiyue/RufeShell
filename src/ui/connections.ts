@@ -3,7 +3,7 @@ import {
   dialogs,
   friendlyError,
   isCredentialPromptError,
-  isHostKeyUnknownError,
+  getErrorCode,
 } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
@@ -194,7 +194,6 @@ async function startConnection(profile: Connection): Promise<void> {
   card?.classList.add("connecting-card");
 
   let fallbackError: unknown = null;
-  let needsConfirmation = false;
 
   try {
     const timeout =
@@ -205,18 +204,19 @@ async function startConnection(profile: Connection): Promise<void> {
     notify(t("sidebar.quickConnected"));
     return;
   } catch (error) {
-    needsConfirmation = true;
-    if (!isHostKeyUnknownError(error) && isCredentialPromptError(profile.auth, error)) {
+    const code = getErrorCode(error);
+    if (isCredentialPromptError(profile.auth, error)) {
       fallbackError = error;
+    } else if (code !== "host_key_unknown" && code !== "host_key_confirmation") {
+      notify(friendlyError(error), true);
+      return;
     }
   } finally {
     state.connecting = false;
     card?.classList.remove("connecting-card");
   }
 
-  if (needsConfirmation) {
-    await startConnectionWithConfirmation(profile, fallbackError);
-  }
+  await startConnectionWithConfirmation(profile, fallbackError);
 }
 
 export function toggleSidebar(): void {

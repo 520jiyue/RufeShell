@@ -385,6 +385,25 @@ async fn terminal_round_trip_and_sftp_listing_work_together() {
         private_key_path: None,
         updated_at: 0,
     };
+    let previous_key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let changed = manager
+        .connect(
+            profile.clone(),
+            None,
+            Some(previous_key.public_key().to_openssh().unwrap()),
+        )
+        .await
+        .unwrap_err();
+    let changed = serde_json::to_value(changed).unwrap();
+    assert_eq!(changed["code"], "host_key_confirmation");
+    assert_eq!(changed["changed"], true);
+    assert_eq!(changed["fingerprint"], expected_fingerprint);
+    assert_eq!(
+        changed["previous_fingerprint"],
+        host_key_fingerprint(previous_key.public_key())
+    );
+
     let session_id = manager
         .connect(
             profile,
@@ -393,6 +412,8 @@ async fn terminal_round_trip_and_sftp_listing_work_together() {
         )
         .await
         .unwrap();
+    // The UI can subscribe after the server has already sent its prompt.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let mut events = manager.subscribe(&session_id).unwrap();
     let initial = timeout(Duration::from_secs(5), async {
         loop {

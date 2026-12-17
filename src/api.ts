@@ -81,10 +81,6 @@ export function getErrorCode(error: unknown): AppErrorCode | null {
   return parseAppError(error)?.code ?? null;
 }
 
-export function isHostKeyUnknownError(error: unknown): boolean {
-  return getErrorCode(error) === "host_key_unknown";
-}
-
 export function friendlyError(error: unknown): string {
   const parsed = parseAppError(error);
   if (parsed) {
@@ -113,8 +109,9 @@ export function friendlyError(error: unknown): string {
       case "io":
         return parsed.detail ? t("err.io", { detail: parsed.detail }) : detail;
       case "validation":
-      case "host_key_confirmation":
         return detail;
+      case "host_key_confirmation":
+        return t("host.changedTitle");
     }
   }
   if (error instanceof Error) {

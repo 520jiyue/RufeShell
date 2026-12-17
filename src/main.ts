@@ -5,7 +5,7 @@ import "./styles/session.css";
 import "./styles/dialogs.css";
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, friendlyError, onCloseRequested } from "./api.ts";
+import { api, friendlyError, hasTauriRuntime, onCloseRequested } from "./api.ts";
 import { getLanguage, onLanguageChange, t } from "./i18n/index.ts";
 import { icon } from "./icons.ts";
 import { flushWorkbenchState, getActiveSession, loadWorkbenchState, state } from "./state.ts";
@@ -15,7 +15,7 @@ import { initDialogs, openConnectionDialog } from "./ui/dialogs.ts";
 import { initMetricsPanel, setMetricsCustomizeHandler } from "./ui/metrics.ts";
 import { initFilesPanel, loadDirectory, setDualPaneOpenHandler, toggleFilesPanel } from "./ui/files.ts";
 import { initTransfersUI, setTransferCompleteCallback } from "./ui/transfers.ts";
-import { initDualFilesUI } from "./ui/dualFiles.ts";
+import { initDualFilesUI, refreshDualPane } from "./ui/dualFiles.ts";
 import { initOpsUI, setDockerExecHandler } from "./ui/ops.ts";
 import {
   activateSessionByIndex,
@@ -230,9 +230,16 @@ setSnippetSendHandler(sendCommandToSession);
 setMetricsCustomizeHandler(openMetricsSettingsDialog);
 setDualPaneOpenHandler(() => setSessionMode("dual"));
 setDockerExecHandler((parent, cid, name) => void openDockerExecSession(parent, cid, name));
-setTransferCompleteCallback(sessionId => {
+let dualRefreshTimer: number | undefined;
+setTransferCompleteCallback((sessionId, direction) => {
   const session = state.sessions.get(sessionId);
-  if (session && session.kind === "ssh") {
+  if (!session || session.kind !== "ssh") return;
+  if (state.activeId === sessionId && session.mode === "dual") {
+    window.clearTimeout(dualRefreshTimer);
+    dualRefreshTimer = window.setTimeout(() => {
+      if (state.activeId === sessionId && session.mode === "dual") void refreshDualPane(true);
+    }, 150);
+  } else if (direction === "upload") {
     void loadDirectory(sessionId, session.path);
   }
 });
@@ -275,8 +282,12 @@ initShortcuts({
   handleSnippetShortcut,
 });
 
-try {
-  await loadConnections();
-} catch (error) {
-  notify(friendlyError(error), true);
+if (hasTauriRuntime()) {
+  try {
+    await loadConnections();
+  } catch (error) {
+    notify(friendlyError(error), true);
+  }
+} else {
+  renderConnections();
 }

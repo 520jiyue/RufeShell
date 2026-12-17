@@ -207,6 +207,7 @@ export type ConflictPolicy = "ask" | "overwrite" | "skip" | "rename" | "resume";
 
 export interface TransferTask {
   id: string;
+  revision: number;
   session_id: string;
   direction: TransferDirection;
   local_path: string;
@@ -229,6 +230,7 @@ export interface TransferConflict {
   file_name: string;
   source_size: number;
   target_size: number;
+  target_exists: boolean;
   source_modified_at: number | null;
   target_modified_at: number | null;
   part_bytes: number;
@@ -396,6 +398,7 @@ export interface Session {
   refreshingMetrics: boolean;
   manualClose: boolean;
   reconnectAttempts: number;
+  reconnectGeneration: number;
   reconnectTimer?: number;
   inputBuffer: string;
   recentOutputTail: string;
