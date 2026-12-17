@@ -853,7 +853,7 @@ async fn inspect_transfer_conflicts(
 }
 
 #[tauri::command]
-fn enqueue_transfer(
+async fn enqueue_transfer(
     session_id: String,
     direction: TransferDirection,
     local_path: String,
@@ -919,7 +919,7 @@ fn pause_transfer(
 }
 
 #[tauri::command]
-fn resume_transfer(
+async fn resume_transfer(
     id: String,
     app: AppHandle,
     state: State<'_, AppState>,
