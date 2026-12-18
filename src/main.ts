@@ -228,11 +228,20 @@ setSnippetSendHandler(sendCommandToSession);
 setMetricsCustomizeHandler(openMetricsSettingsDialog);
 setDualPaneOpenHandler(() => setSessionMode("dual"));
 setDockerExecHandler((parent, cid, name) => void openDockerExecSession(parent, cid, name));
+const refreshDirTimers = new Map<string, number>();
 setTransferCompleteCallback(sessionId => {
-  const session = state.sessions.get(sessionId);
-  if (session && session.kind === "ssh") {
-    void loadDirectory(sessionId, session.path);
-  }
+  const prev = refreshDirTimers.get(sessionId);
+  if (prev !== undefined) window.clearTimeout(prev);
+  refreshDirTimers.set(
+    sessionId,
+    window.setTimeout(() => {
+      refreshDirTimers.delete(sessionId);
+      const session = state.sessions.get(sessionId);
+      if (session && session.kind === "ssh") {
+        void loadDirectory(sessionId, session.path);
+      }
+    }, 350),
+  );
 });
 
 initConnections();

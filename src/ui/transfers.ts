@@ -14,6 +14,41 @@ import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
 let conflictResolver: ((policy: ConflictPolicy | null) => void) | null = null;
 const completionWaiters = new Map<string, () => void>();
 let onAnyTransferDone: (sessionId: string) => void = () => {};
+const throughputSamples: { time: number; bytes: number }[] = [];
+let transferUiRaf = 0;
+
+function recordThroughputDelta(prev: TransferTask | undefined, next: TransferTask): void {
+  const prevBytes = prev?.transferred_bytes ?? 0;
+  const delta = next.transferred_bytes - prevBytes;
+  if (delta <= 0) return;
+  const now = Date.now();
+  throughputSamples.push({ time: now, bytes: delta });
+  while (throughputSamples.length > 0 && now - throughputSamples[0].time > 2000) {
+    throughputSamples.shift();
+  }
+}
+
+function getRollingSpeedBps(): number {
+  const now = Date.now();
+  while (throughputSamples.length > 0 && now - throughputSamples[0].time > 2000) {
+    throughputSamples.shift();
+  }
+  if (!throughputSamples.length) return 0;
+  let total = 0;
+  for (const sample of throughputSamples) total += sample.bytes;
+  const spanSec = Math.max(0.5, (now - throughputSamples[0].time) / 1000);
+  return Math.round(total / spanSec);
+}
+
+function scheduleTransferUiRefresh(): void {
+  if (transferUiRaf) return;
+  transferUiRaf = requestAnimationFrame(() => {
+    transferUiRaf = 0;
+    updateTransferStatusPill();
+    const dialog = document.querySelector<HTMLDialogElement>("#transfer-dialog");
+    if (dialog?.open) renderTransferList();
+  });
+}
 
 const TRANSFER_STATUS_RANK: Record<TransferTask["status"], number> = {
   queued: 1,
@@ -70,7 +105,8 @@ export function updateTransferStatusPill(): void {
   const failed = list.filter(t => t.status === "failed");
 
   if (active.length > 0) {
-    const speed = active.reduce((sum, item) => sum + item.speed_bps, 0);
+    const activeSpeed = active.reduce((sum, item) => sum + item.speed_bps, 0);
+    const speed = activeSpeed > 0 ? activeSpeed : getRollingSpeedBps();
     pill.textContent = t("transfers.pillActive", { count: active.length, speed: formatBytes(speed) });
     pill.classList.add("is-active");
   } else if (paused.length > 0) {
@@ -397,11 +433,11 @@ export async function initTransfersUI(): Promise<void> {
 
   await onTransferEvent(task => {
     const prev = state.transfers.get(task.id);
-    upsertTransferTask(task);
-    updateTransferStatusPill();
-
-    const dialog = document.querySelector<HTMLDialogElement>("#transfer-dialog");
-    if (dialog?.open) renderTransferList();
+    const accepted = upsertTransferTask(task);
+    if (accepted === task) {
+      recordThroughputDelta(prev, task);
+    }
+    scheduleTransferUiRefresh();
 
     if (
       ["completed", "failed", "cancelled"].includes(task.status) &&

@@ -438,6 +438,7 @@ export interface Session {
   reconnectTimer?: number;
   reconnectController?: AbortController;
   inputBuffer: string;
+  inputLineEdited?: boolean;
   recentOutputTail: string;
   lastHistoryEntryId?: string;
 }

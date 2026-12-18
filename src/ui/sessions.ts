@@ -48,8 +48,10 @@ function decodeBase64Bytes(base64: string): Uint8Array {
 
 function writeChunkWithHistory(session: Session, bytes: Uint8Array): void {
   session.terminal.write(bytes);
-  const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
-  trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
+  if (bytes.length > 0) {
+    const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
+    trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
+  }
   checkBroadcast();
 }
 
@@ -619,6 +621,7 @@ async function performReconnect(session: Session): Promise<void> {
     session.id = newId;
     session.recentOutputTail = "";
     session.inputBuffer = "";
+    session.inputLineEdited = false;
     session.lastHistoryEntryId = undefined;
     session.status = "connected";
     session.reconnectAttempts = 0;
