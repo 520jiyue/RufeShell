@@ -666,7 +666,8 @@ mod platform {
                 return Err(AppError::Io("无法获取当前用户 SID 长度".into()));
             }
 
-            let mut buf = vec![0u8; needed as usize];
+            // TOKEN_USER starts with a pointer, so its backing buffer needs pointer alignment.
+            let mut buf = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
             if GetTokenInformation(
                 token,
                 TokenUser,
@@ -887,30 +888,21 @@ mod platform {
         timeout: Duration,
         expected_client_pid: Option<u32>,
     ) -> Result<(File, u32), AppError> {
-        let handle_val = guard.0 as usize;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_worker = cancelled.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (tx, rx) = std::sync::mpsc::channel();
 
         std::thread::spawn(move || {
-            let ok = unsafe { ConnectNamedPipe(handle_val as HANDLE, ptr::null_mut()) };
-            if cancelled_worker.load(Ordering::Acquire) {
-                return;
-            }
-            if ok != 0 {
-                let _ = tx.send(Ok(()));
-                return;
-            }
+            // The worker owns the handle through the blocking call, even on timeout.
+            let ok = unsafe { ConnectNamedPipe(guard.0, ptr::null_mut()) };
             let code = unsafe { GetLastError() };
-            if code == ERROR_PIPE_CONNECTED {
-                let _ = tx.send(Ok(()));
+            if ok != 0 || code == ERROR_PIPE_CONNECTED {
+                let _ = tx.send(Ok(guard));
             } else {
                 let _ = tx.send(Err(format!("管道连接失败（系统错误 {code}）")));
             }
         });
 
         match rx.recv_timeout(timeout) {
-            Ok(Ok(())) => match verify_pipe_client_pid(guard.0, expected_client_pid) {
+            Ok(Ok(guard)) => match verify_pipe_client_pid(guard.0, expected_client_pid) {
                 Ok(client_pid) => Ok((guard.into_file(), client_pid)),
                 Err(err) => {
                     unsafe {
@@ -921,7 +913,6 @@ mod platform {
             },
             Ok(Err(msg)) => Err(AppError::Io(msg)),
             Err(_) => {
-                cancelled.store(true, Ordering::Release);
                 let wide = to_wide(name);
                 let dummy = unsafe {
                     CreateFileW(
@@ -1867,28 +1858,14 @@ mod platform {
         let (pipe_name, _) = pipe_paths(&bridge_id);
         let guard = create_single_pipe(&pipe_name, PIPE_ACCESS_INBOUND).expect("hardened pipe");
 
-        let client_name = pipe_name.clone();
-        let client_thread = std::thread::spawn(move || {
-            let file =
-                open_pipe_client(&client_name, GENERIC_WRITE_ACCESS, Duration::from_secs(3))
-                    .expect("client connect");
-            let server_pid =
-                verify_pipe_server_pid(file.as_raw_handle() as HANDLE, Some(std::process::id()))
-                    .expect("matching server pid");
-            assert_eq!(server_pid, std::process::id());
-            assert!(
-                verify_pipe_server_pid(
-                    file.as_raw_handle() as HANDLE,
-                    Some(std::process::id().wrapping_add(1)),
-                )
-                .is_err(),
-                "mismatched server pid must be rejected"
-            );
-            // Keep handle alive briefly until server finishes verification.
-            std::thread::sleep(Duration::from_millis(120));
-        });
-
+        let file = open_pipe_client(&pipe_name, GENERIC_WRITE_ACCESS, Duration::from_secs(3))
+            .expect("client connect");
+        let handle = file.as_raw_handle() as HANDLE;
+        let server_pid =
+            verify_pipe_server_pid(handle, Some(std::process::id())).expect("matching server pid");
+        assert_eq!(server_pid, std::process::id());
         let wrong_pid = std::process::id().wrapping_add(1);
+        assert!(verify_pipe_server_pid(handle, Some(wrong_pid)).is_err());
         let rejected = connect_pipe_with_timeout(
             guard,
             &pipe_name,
@@ -1897,10 +1874,9 @@ mod platform {
             Some(wrong_pid),
         );
         assert!(
-            rejected.is_err(),
+            matches!(rejected, Err(AppError::Validation(_))),
             "mismatched client pid must be rejected by pipe server"
         );
-        let _ = client_thread.join();
     }
 }
 

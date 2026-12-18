@@ -159,6 +159,7 @@ export async function connectSsh(profile: Connection, signal?: AbortSignal): Pro
     });
     if (finished) {
       await api.disconnect(sessionId).catch(() => undefined);
+      state.pendingOutput.delete(sessionId);
       throw { code: "connection_cancelled" };
     }
     return sessionId;

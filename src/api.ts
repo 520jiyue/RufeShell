@@ -132,8 +132,9 @@ export function friendlyError(error: unknown): string {
       case "io":
         return parsed.detail ? t("err.io", { detail: parsed.detail }) : detail;
       case "validation":
-      case "host_key_confirmation":
         return detail;
+      case "host_key_confirmation":
+        return t("host.changedTitle");
     }
   }
   if (error instanceof Error) {

@@ -122,6 +122,14 @@ mod tests {
         let second = second.public_key().to_openssh().unwrap();
         store.save("server", 22, &first).unwrap();
         assert_eq!(store.get("server", 22).as_deref(), Some(first.as_str()));
+        let temp = store.path.with_extension("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(matches!(
+            store.save("server", 22, &second),
+            Err(AppError::Storage(_))
+        ));
+        assert_eq!(store.get("server", 22).as_deref(), Some(first.as_str()));
+        std::fs::remove_dir(temp).unwrap();
         store.save("server", 22, &second).unwrap();
         assert_eq!(store.get("server", 22).as_deref(), Some(second.as_str()));
         let reopened = HostKeyStore::open(directory.path().to_owned()).unwrap();

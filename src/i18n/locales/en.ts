@@ -713,6 +713,7 @@ export const en = {
   "transfers.paused": "Paused",
   "transfers.completed": "Completed",
   "transfers.failed": "Failed",
+  "transfers.failure": "Transfer failed ({name}): {error}",
   "transfers.cancelled": "Cancelled",
   "transfers.eta": "ETA: {eta}",
   "transfers.etaSec": "{sec}s",

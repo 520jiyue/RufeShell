@@ -1058,18 +1058,7 @@ async fn connect_saved<R: tauri::Runtime>(
         .remove(&attempt_id);
     let session_id = result?;
     let events = state.sessions.subscribe_events(&session_id)?;
-    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app.clone()));
-    if let Err(error) = app.emit(
-        "session-event",
-        SessionEvent::Status {
-            session_id: session_id.clone(),
-            status: domain::SessionStatus::Connected,
-            message: None,
-        },
-    ) {
-        let _ = state.sessions.disconnect(&session_id).await;
-        return Err(AppError::Ssh(error.to_string()));
-    }
+    tauri::async_runtime::spawn(forward_events(session_id.clone(), events, app));
     Ok(session_id)
 }
 
@@ -1106,23 +1095,19 @@ async fn forward_events<R: tauri::Runtime>(
 ) {
     loop {
         match events.recv().await {
-            Ok(event) => {
-                let closed = matches!(
-                    event,
-                    SessionEvent::Status {
-                        status: domain::SessionStatus::Closed,
-                        ..
-                    }
-                );
+            Ok(
+                event @ SessionEvent::Status {
+                    status: domain::SessionStatus::Closed,
+                    ..
+                },
+            ) => {
                 let _ = app.emit("session-event", event);
-                if closed {
-                    let state = app.state::<AppState>();
-                    state
-                        .forwards
-                        .stop_session_forwards(&session_id, &state.sessions)
-                        .await;
-                    break;
-                }
+                // The shell may exit before the tab is closed or replaced by a reconnect.
+                let _ = disconnect(session_id, app.state::<AppState>()).await;
+                break;
+            }
+            Ok(event) => {
+                let _ = app.emit("session-event", event);
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 let _ = app.emit(
@@ -1273,14 +1258,19 @@ async fn terminal_resize(
 
 #[tauri::command]
 async fn disconnect(session_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
-    if state.local_pty.contains(&session_id) {
-        return state.local_pty.disconnect(&session_id);
+    let result = if state.local_pty.contains(&session_id) {
+        state.local_pty.disconnect(&session_id)
+    } else {
+        state
+            .forwards
+            .stop_session_forwards(&session_id, &state.sessions)
+            .await;
+        state.sessions.disconnect(&session_id).await
+    };
+    match result {
+        Err(AppError::SessionNotFound) => Ok(()),
+        other => other,
     }
-    state
-        .forwards
-        .stop_session_forwards(&session_id, &state.sessions)
-        .await;
-    state.sessions.disconnect(&session_id).await
 }
 
 #[tauri::command]

@@ -53,7 +53,6 @@ pub struct ClientHandler {
     verify: Option<oneshot::Sender<(HostKeyInfo, oneshot::Sender<()>)>>,
     forwarded: ForwardedRegistry,
 }
-
 impl client::Handler for ClientHandler {
     type Error = AppError;
 
@@ -145,6 +144,7 @@ struct Session {
     terminal: Mutex<Option<TerminalWriter>>,
     sftp: Mutex<Option<Arc<SftpSession>>>,
     events: broadcast::Sender<SessionEvent>,
+    initial_events: StdMutex<Option<broadcast::Receiver<SessionEvent>>>,
     cpu_sample: StdMutex<Option<(u64, u64)>>,
     forwarded: ForwardedRegistry,
     close_channel_only: bool,
@@ -325,7 +325,6 @@ impl SessionManager {
         attempt: Option<&ConnectionAttempt>,
         agent_forward: bool,
     ) -> Result<String, AppError> {
-        let (events, _) = broadcast::channel(512);
         let id = Uuid::new_v4().to_string();
         let forwarded = ForwardedRegistry::default();
         let timeout = Duration::from_secs(timeout_secs.clamp(3, 120));
@@ -368,11 +367,14 @@ impl SessionManager {
         .map_err(|_| AppError::Ssh("终端启动超时".into()))??;
         let (reader, writer) = terminal.split();
         let handle = Arc::new(Mutex::new(handle));
+        // Keep the shell prompt until the command has returned and the first listener attaches.
+        let (events, receiver) = broadcast::channel(512);
         let session = Arc::new(Session {
             handle,
             terminal: Mutex::new(Some(writer)),
             sftp: Mutex::new(None),
             events: events.clone(),
+            initial_events: StdMutex::new(Some(receiver)),
             cpu_sample: StdMutex::new(None),
             forwarded,
             close_channel_only: false,
@@ -408,17 +410,20 @@ impl SessionManager {
     }
 
     pub fn subscribe(&self, id: &str) -> Result<broadcast::Receiver<SessionEvent>, AppError> {
-        let receiver = self.subscribe_events(id)?;
-        let session = self.get(id)?;
-        emit(&session.events, id, SessionStatus::Connected, None);
-        Ok(receiver)
+        self.subscribe_events(id)
     }
 
     pub fn subscribe_events(
         &self,
         id: &str,
     ) -> Result<broadcast::Receiver<SessionEvent>, AppError> {
-        Ok(self.get(id)?.events.subscribe())
+        let session = self.get(id)?;
+        let initial = session
+            .initial_events
+            .lock()
+            .expect("会话事件锁不可用")
+            .take();
+        Ok(initial.unwrap_or_else(|| session.events.subscribe()))
     }
 
     pub fn status(&self, id: &str) -> Result<SessionStatus, AppError> {
@@ -471,6 +476,7 @@ impl SessionManager {
             terminal: Mutex::new(Some(writer)),
             sftp: Mutex::new(None),
             events: events.clone(),
+            initial_events: StdMutex::new(None),
             cpu_sample: StdMutex::new(None),
             forwarded: ForwardedRegistry::default(),
             close_channel_only: true,

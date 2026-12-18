@@ -265,9 +265,11 @@ export async function fetchAndRenderMetrics(session: Session): Promise<void> {
     (session.mode === "ops" && session.opsTab === "trends");
   if (!metricsVisible) return;
   session.refreshingMetrics = true;
+  const id = session.id;
 
   try {
-    const metrics = await api.systemMetrics(session.id, session.wslDistro);
+    const metrics = await api.systemMetrics(id, session.wslDistro);
+    if (state.sessions.get(id) !== session || session.status !== "connected") return;
     const history = state.cpuHistory.get(session.id) ?? [];
     if (metrics.cpu_percent !== null) history.push(metrics.cpu_percent);
     const trimmedCpu = history.slice(-40);
@@ -327,6 +329,7 @@ export async function fetchAndRenderMetrics(session: Session): Promise<void> {
     evaluateAlertRules(session, metrics);
     refreshTrendsIfVisible(session.id);
   } catch (error) {
+    if (state.sessions.get(id) !== session || session.status !== "connected") return;
     const message = friendlyError(error);
     if (session.metricsElement.querySelector(".metric-card")) {
       const existing = session.metricsElement.querySelector(".metrics-refresh-error");

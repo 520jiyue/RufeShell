@@ -711,6 +711,7 @@ export const zhCN = {
   "transfers.paused": "已暂停",
   "transfers.completed": "已完成",
   "transfers.failed": "失败",
+  "transfers.failure": "传输失败（{name}）：{error}",
   "transfers.cancelled": "已取消",
   "transfers.eta": "剩余：{eta}",
   "transfers.etaSec": "{sec} 秒",
