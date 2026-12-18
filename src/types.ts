@@ -377,6 +377,7 @@ export interface Session {
   reconnectAttempts: number;
   reconnectTimer?: number;
   inputBuffer: string;
+  inputLineEdited?: boolean;
   recentOutputTail: string;
   lastHistoryEntryId?: string;
 }

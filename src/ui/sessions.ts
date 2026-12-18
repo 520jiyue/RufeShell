@@ -46,8 +46,8 @@ function decodeBase64Bytes(base64: string): Uint8Array {
 
 function writeChunkWithHistory(session: Session, bytes: Uint8Array): void {
   session.terminal.write(bytes);
-  if (session.lastHistoryEntryId) {
-    const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
+  if (bytes.length > 0) {
+    const tail = bytes.length > 256 ? bytes.subarray(bytes.length - 256) : bytes;
     trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
   }
 }
@@ -327,6 +327,7 @@ function attachTerminalInteractions(session: Session): void {
         ?.readText()
         .then(text => {
           if (text && session.status === "connected") {
+            trackTerminalInput(session, text);
             void api.terminalInput(session.id, text);
           }
         })
@@ -379,7 +380,10 @@ function attachTerminalInteractions(session: Session): void {
     void navigator.clipboard
       ?.readText()
       .then(text => {
-        if (text) void api.terminalInput(session.id, text);
+        if (text) {
+          trackTerminalInput(session, text);
+          void api.terminalInput(session.id, text);
+        }
       })
       .catch(() => undefined);
   });

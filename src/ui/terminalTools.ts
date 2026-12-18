@@ -4,6 +4,7 @@ import { getActiveSession, state } from "../state.ts";
 import { applyAppTheme, resolveTerminalTheme } from "../themes.ts";
 import type { Session } from "../types.ts";
 import { $, formatBytes, notify } from "../utils.ts";
+import { looksLikePasswordPrompt } from "../utils/sensitive.ts";
 import { getDeduplicatedCommands, recordCommandHistory, updateHistoryOutcome } from "./history.ts";
 
 interface SearchMatch {
@@ -43,30 +44,180 @@ export async function sendCommandToSession(
   }
 }
 
+const MAX_LOGICAL_LINE_ROWS = 16;
+const PROMPT_COMMAND_PATTERNS = [
+  /^PS(?:\s+[^>]+)?\>\s*(.+)$/,
+  /^[A-Za-z]:\\[^>]*>\s*(.+)$/,
+  /^.+?@[^\r\n$#%❯➜]+?[$#%❯➜]\s+(.+)$/,
+  /^\[[^\]]+\]\s*[$#%❯➜]\s+(.+)$/,
+  /^[^\r\n]*?[❯➜]\s+(.+)$/,
+  /^[$#%]\s+(.+)$/,
+];
+
+function isAlternateScreenActive(session: Session): boolean {
+  return session.terminal.buffer.active?.type === "alternate";
+}
+
+function readActiveTerminalLine(session: Session): string {
+  const buffer = session.terminal.buffer.active;
+  if (!buffer) return "";
+  const cursorAbsY = buffer.baseY + buffer.cursorY;
+  let startY = cursorAbsY;
+  let steps = 0;
+  while (startY > 0 && steps < MAX_LOGICAL_LINE_ROWS) {
+    const row = buffer.getLine(startY);
+    if (!row || !row.isWrapped) break;
+    startY -= 1;
+    steps += 1;
+  }
+
+  let result = "";
+  let y = startY;
+  steps = 0;
+  while (y < buffer.length && steps < MAX_LOGICAL_LINE_ROWS) {
+    const row = buffer.getLine(y);
+    if (!row) break;
+    if (y > startY && !row.isWrapped) break;
+    result += row.translateToString(false);
+    y += 1;
+    steps += 1;
+  }
+  return result.trimEnd();
+}
+
+function extractCommandFromPromptLine(rawLine: string): string {
+  const line = rawLine.trim();
+  if (!line) return "";
+  for (const pattern of PROMPT_COMMAND_PATTERNS) {
+    const match = pattern.exec(line);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  }
+  return "";
+}
+
+function commitTrackedLine(session: Session): void {
+  const buffered = session.inputBuffer;
+  const edited = Boolean(session.inputLineEdited);
+  session.inputBuffer = "";
+  session.inputLineEdited = false;
+
+  const activeLine = readActiveTerminalLine(session);
+  if (looksLikePasswordPrompt(activeLine)) {
+    return;
+  }
+
+  let command = "";
+  if (!edited && buffered.trim()) {
+    command = buffered;
+  } else {
+    command = extractCommandFromPromptLine(activeLine) || (buffered.trim() ? buffered : "");
+  }
+
+  if (command.trim()) {
+    const entry = recordCommandHistory(session, command, "sent", true);
+    if (entry) session.lastHistoryEntryId = entry.id;
+  }
+}
+
 export function trackTerminalInput(session: Session, data: string): void {
-  for (const ch of data) {
-    if (ch === "\r") {
-      const line = session.inputBuffer;
-      session.inputBuffer = "";
-      if (line.trim()) {
-        const entry = recordCommandHistory(session, line, "sent", true);
-        if (entry) session.lastHistoryEntryId = entry.id;
+  if (isAlternateScreenActive(session)) {
+    session.inputBuffer = "";
+    session.inputLineEdited = false;
+    return;
+  }
+
+  for (let i = 0; i < data.length; ) {
+    const ch = data[i];
+
+    if (ch === "\x1b") {
+      const next = data[i + 1];
+      if (next === "[") {
+        let j = i + 2;
+        while (j < data.length && data.charCodeAt(j) >= 0x20 && data.charCodeAt(j) <= 0x3f) {
+          j += 1;
+        }
+        const finalByte = j < data.length ? data[j] : "";
+        const seq = data.slice(i, j + 1);
+        // Bracketed paste wrappers (\x1b[200~ / \x1b[201~) and focus events should not mark line edited.
+        if (
+          seq !== "\x1b[200~" &&
+          seq !== "\x1b[201~" &&
+          finalByte !== "I" &&
+          finalByte !== "O"
+        ) {
+          session.inputLineEdited = true;
+        }
+        i = j < data.length ? j + 1 : data.length;
+        continue;
       }
-    } else if (ch === "\u0003" || ch === "\u0015") {
+      if (next === "O") {
+        const key = data[i + 2];
+        if (key && "ABCDHF".includes(key)) {
+          session.inputLineEdited = true;
+        }
+        i = Math.min(i + 3, data.length);
+        continue;
+      }
+      if (next === "\x7f" || next === "\b") {
+        session.inputBuffer = session.inputBuffer.replace(/\S+\s*$/, "");
+        session.inputLineEdited = true;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && data[i + 1] === "\n") {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      commitTrackedLine(session);
+      continue;
+    }
+
+    if (ch === "\u0003" || ch === "\u0015") {
       // Ctrl+C or Ctrl+U clears current tracked line
       session.inputBuffer = "";
-    } else if (ch === "\x7f" || ch === "\b") {
+      session.inputLineEdited = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\u0017") {
+      // Ctrl+W deletes previous word
+      session.inputBuffer = session.inputBuffer.replace(/\S+\s*$/, "");
+      session.inputLineEdited = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\t") {
+      session.inputLineEdited = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\x7f" || ch === "\b") {
       session.inputBuffer = session.inputBuffer.slice(0, -1);
-    } else if (ch >= " " && ch !== "\x7f") {
+      i += 1;
+      continue;
+    }
+
+    if (ch >= " " && ch !== "\x7f") {
       session.inputBuffer += ch;
     }
+    i += 1;
   }
 }
 
 export function trackTerminalOutputForHistory(session: Session, chunkText: string): void {
-  if (!session.lastHistoryEntryId) return;
   session.recentOutputTail = (session.recentOutputTail + chunkText).slice(-800);
-  if (SHELL_ERROR_PATTERN.test(chunkText)) {
+  if (session.lastHistoryEntryId && SHELL_ERROR_PATTERN.test(chunkText)) {
     updateHistoryOutcome(session.lastHistoryEntryId, "error");
     session.lastHistoryEntryId = undefined;
   }

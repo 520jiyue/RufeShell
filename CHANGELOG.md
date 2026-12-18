@@ -1,5 +1,21 @@
 # Changelog / 更新日志
 
+## v1.3.6
+
+### Fixes & Reliability
+- **Fixed terminal direct command history recording**:
+  - Updated `writeChunkWithHistory` and `trackTerminalOutputForHistory` so `recentOutputTail` stays continuously updated on terminal output instead of freezing when `lastHistoryEntryId` is cleared or left unset after password/error checks.
+  - Wired clipboard paste handlers (`Ctrl+Shift+V` and right-click paste) in `sessions.ts` through `trackTerminalInput`, preventing pasted commands from bypassing command history.
+  - Improved `trackTerminalInput` to properly parse ANSI CSI/SS3/Bracketed Paste (`\x1b[200~` / `\x1b[201~`) escape sequences, Tab completion, Arrow/Ctrl+W line edits, `\r\n`/`\n` multi-line submits, alternate screen buffer exclusion (`vim`, `htop`, etc.), and active-line prompt extraction while preserving password prompt filtering.
+
+### 中文说明
+- **修复终端内直接输入/粘贴执行的命令未保存到历史指令的问题**：
+  - 修复 `writeChunkWithHistory` 与 `trackTerminalOutputForHistory` 在清除或未设置 `lastHistoryEntryId` 后停止更新 `recentOutputTail` 的问题，消除密码提示判定状态卡死导致的终端命令漏记。
+  - 修复终端内 `Ctrl+Shift+V` 与鼠标右键粘贴路径绕过 `trackTerminalInput` 导致命令未入库的问题。
+  - 增强 `trackTerminalInput`：正确过滤 CSI/SS3 与 Bracketed Paste（`\x1b[200~` / `\x1b[201~`）控制序列，支持 Tab 补全、方向键召回/编辑、`Ctrl+W` 与 `\r\n`/`\n` 提交，自动跳过全屏备用缓冲区（如 `vim`、`htop`），并在提交时结合实时终端活动行过滤密码/口令提示。
+
+---
+
 ## v1.3.5
 
 ### Fixes & Reliability
