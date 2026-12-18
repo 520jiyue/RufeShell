@@ -649,13 +649,16 @@ async function performReconnect(session: Session): Promise<void> {
   } catch (error) {
     if (state.sessions.get(oldId) !== session) return;
     session.status = "closed";
+    if (state.activeId === oldId) {
+      updateSessionBadge("closed");
+      setGlobalStatus(t("common.sessionClosed"));
+    }
     const code = getErrorCode(error);
     const msg = friendlyError(error);
     session.terminal.write(`\r\n\x1b[31m${t("reconnect.termFail", { msg })}\x1b[0m\r\n`);
     if (controller.signal.aborted || (code && !["ssh", "io"].includes(code))) {
       cancelAutoReconnect(session);
       updateReconnectUI(session);
-      if (state.activeId === oldId) updateSessionBadge("closed");
     } else {
       scheduleAutoReconnect(session);
     }

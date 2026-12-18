@@ -74,12 +74,13 @@ function showSshConfigPreview(): void {
         if (entry.jumps.length) details.push(t("sidebar.sshConfigJumps", { jumps: entry.jumps.join(" → ") }));
         if (entry.host_key_alias) details.push("HostKeyAlias " + entry.host_key_alias);
         const identities = entry.identity_files.map(key => `<option>${escapeHtml(key)}</option>`).join("");
+        const disabledAttr = entry.blocked ? "disabled" : "";
         return `<div class="ssh-config-row ${entry.blocked ? "is-blocked" : ""}">
           <input type="checkbox" aria-label="${escapeHtml(entry.alias)}" value="${index}" ${entry.blocked ? "disabled" : "checked"}>
-          <span><input type="text" aria-label="${t("conn.name")}" value="${escapeHtml(entry.alias)}">
+          <span><input type="text" aria-label="${t("conn.name")}" value="${escapeHtml(entry.alias)}" ${disabledAttr}>
             <small>${escapeHtml(entry.username)}@${escapeHtml(entry.host)}:${entry.port}</small>
-            ${identities ? `<select aria-label="IdentityFile">${identities}</select>` : ""}
-            ${entry.forward_agent ? `<label class="check-pill"><input name="agent" type="checkbox">${t("sidebar.sshConfigAgent")}</label>` : ""}
+            ${identities ? `<select aria-label="IdentityFile" ${disabledAttr}>${identities}</select>` : ""}
+            ${entry.forward_agent ? `<label class="check-pill"><input name="agent" type="checkbox" ${disabledAttr}>${t("sidebar.sshConfigAgent")}</label>` : ""}
             <small class="ssh-config-details">${escapeHtml(details.join(" · "))}</small></span></div>`;
       }).join("");
       if (!entries.length) result.textContent = t("sidebar.sshConfigEmpty");
@@ -468,6 +469,7 @@ export function initConnections(): void {
     const path = await dialogs.pickExportPath();
     if (!path) return;
     try {
+      await flushWorkbenchState();
       const count = await api.exportConnections(path);
       notify(t("sidebar.exportSuccess", { count }));
     } catch (error) {
@@ -479,6 +481,7 @@ export function initConnections(): void {
     const path = await dialogs.pickImportPath();
     if (typeof path !== "string") return;
     try {
+      await flushWorkbenchState();
       const count = await api.importConnections(path);
       await loadWorkbenchState();
       await loadConnections();
@@ -519,6 +522,7 @@ export function initConnections(): void {
     const dupBtn = target.closest<HTMLButtonElement>("[data-dup]");
     if (dupBtn) {
       try {
+        await flushWorkbenchState();
         const copy = await api.duplicateConnection(dupBtn.dataset.dup!);
         await loadWorkbenchState();
         state.connections.set(copy.id, copy);
@@ -534,8 +538,15 @@ export function initConnections(): void {
     if (deleteButton) {
       const profile = state.connections.get(deleteButton.dataset.delete!);
       if (!profile) return;
-      if (!window.confirm(t("sidebar.delConfirm", { name: profile.name }))) return;
+      const dependents = [...state.connections.values()]
+        .filter(item => item.id !== profile.id && getConnectionMeta(item.id).jump_profile_ids.includes(profile.id))
+        .map(item => item.name);
+      const confirmMsg = dependents.length
+        ? t("sidebar.delConfirmJumpInUse", { name: profile.name, dependents: dependents.join("、") })
+        : t("sidebar.delConfirm", { name: profile.name });
+      if (!window.confirm(confirmMsg)) return;
       try {
+        await flushWorkbenchState();
         await api.deleteConnection(profile.id);
         state.connections.delete(profile.id);
         delete state.workbench.connection_meta[profile.id];

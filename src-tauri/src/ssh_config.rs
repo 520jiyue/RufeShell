@@ -26,9 +26,15 @@ pub struct SshConfigEntry {
     pub blocked: bool,
 }
 
+enum Line {
+    Directive(String, Vec<String>),
+    IncludeStart,
+    IncludeEnd,
+}
+
 #[derive(Default)]
 struct Config {
-    lines: Vec<(String, Vec<String>)>,
+    lines: Vec<Line>,
     stack: Vec<PathBuf>,
     bytes: usize,
     base: PathBuf,
@@ -105,15 +111,28 @@ impl Config {
                 return Err(AppError::Validation(format!("SSH config 缺少参数：{key}")));
             }
             if key != "include" {
-                self.lines.push((key, tokens));
+                self.lines.push(Line::Directive(key, tokens));
                 continue;
             }
             for include in tokens {
                 let path = self.base.join(expand_home(&include));
-                let paths = glob::glob(&path.to_string_lossy())
-                    .map_err(|err| AppError::Validation(err.to_string()))?;
-                for file in paths {
-                    self.read(&file.map_err(|err| AppError::Io(err.to_string()))?)?;
+                let mut matched = Vec::new();
+                for file in glob::glob(&path.to_string_lossy())
+                    .map_err(|err| AppError::Validation(err.to_string()))?
+                {
+                    let file = file.map_err(|err| AppError::Io(err.to_string()))?;
+                    match fs::metadata(&file) {
+                        Ok(meta) if meta.is_file() => matched.push(file),
+                        Ok(_) => continue,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                matched.sort();
+                for file in matched {
+                    self.lines.push(Line::IncludeStart);
+                    self.read(&file)?;
+                    self.lines.push(Line::IncludeEnd);
                 }
             }
         }
@@ -123,24 +142,42 @@ impl Config {
 
     fn resolve(&self, alias: &str) -> Result<SshConfigEntry, AppError> {
         let mut active = true;
+        let mut scopes: Vec<bool> = Vec::new();
         let mut values = HashMap::<&str, &str>::new();
         let mut keys = Vec::new();
         let mut warnings = Vec::new();
         let mut blocked = false;
-        for (key, args) in &self.lines {
+        for line in &self.lines {
+            let (key, args) = match line {
+                Line::IncludeStart => {
+                    scopes.push(active);
+                    continue;
+                }
+                Line::IncludeEnd => {
+                    active = scopes.pop().unwrap_or(true);
+                    continue;
+                }
+                Line::Directive(key, args) => (key, args),
+            };
+            let parent_active = scopes.last().copied().unwrap_or(true);
             let value = args[0].as_str();
             match key.as_str() {
-                "host" => active = matches_host(alias, args)?,
-                "match" if args.len() == 1 && value.eq_ignore_ascii_case("all") => active = true,
+                "host" => active = parent_active && matches_host(alias, args)?,
+                "match" if args.len() == 1 && value.eq_ignore_ascii_case("all") => {
+                    active = parent_active;
+                }
                 "match" if args.len() == 2 && value.eq_ignore_ascii_case("originalhost") => {
-                    active = matches_host(
-                        alias,
-                        &args[1].split(',').map(str::to_owned).collect::<Vec<_>>(),
-                    )?;
+                    active = parent_active
+                        && matches_host(
+                            alias,
+                            &args[1].split(',').map(str::to_owned).collect::<Vec<_>>(),
+                        )?;
                 }
                 "match" => {
                     active = false;
-                    warnings.push("Match".into());
+                    if parent_active {
+                        warnings.push("Match".into());
+                    }
                 }
                 _ if !active => (),
                 "identityfile" => {
@@ -325,9 +362,12 @@ pub fn parse(path: &Path) -> Result<Vec<SshConfigEntry>, AppError> {
         ..Config::default()
     };
     config.read(path)?;
-    let mut names = Vec::new();
+    let mut names: Vec<(String, bool)> = Vec::new();
     let mut known = HashSet::new();
-    for (directive, args) in &config.lines {
+    for line in &config.lines {
+        let Line::Directive(directive, args) = line else {
+            continue;
+        };
         if directive != "host" {
             continue;
         }
@@ -336,27 +376,50 @@ pub fn parse(path: &Path) -> Result<Vec<SshConfigEntry>, AppError> {
                 && !name.contains(['*', '?'])
                 && known.insert(name.to_lowercase())
             {
-                names.push(name.clone());
+                names.push((name.clone(), false));
             }
         }
     }
     let mut entries = Vec::new();
     let mut i = 0;
     while i < names.len() {
-        let name = names[i].clone();
-        let (host, user, port) = jump_parts(&name)?;
-        let mut row = config.resolve(host)?;
-        row.alias = name.clone();
-        if let Some(user) = user {
-            row.username = user.to_owned();
-        }
-        if let Some(port) = port {
-            row.port = port;
-        }
-        for jump in &row.jumps {
-            if known.insert(jump.to_lowercase()) {
-                names.push(jump.clone());
+        let (name, is_jump) = names[i].clone();
+        let mut row = if is_jump {
+            let (host, user, port) = jump_parts(&name)?;
+            let mut row = config.resolve(host)?;
+            row.alias = name.clone();
+            if let Some(user) = user {
+                row.username = user.to_owned();
             }
+            if let Some(port) = port {
+                row.port = port;
+            }
+            row
+        } else {
+            config.resolve(&name)?
+        };
+        let mut valid_jumps = Vec::with_capacity(row.jumps.len());
+        let mut invalid_jump = false;
+        for jump in row.jumps {
+            let key = jump.to_lowercase();
+            if known.contains(&key) {
+                valid_jumps.push(jump);
+                continue;
+            }
+            if jump_parts(&jump).is_ok() {
+                known.insert(key);
+                names.push((jump.clone(), true));
+                valid_jumps.push(jump);
+            } else {
+                invalid_jump = true;
+            }
+        }
+        row.jumps = valid_jumps;
+        if invalid_jump {
+            row.blocked = true;
+            row.warnings.push("ProxyJump".into());
+            row.warnings.sort();
+            row.warnings.dedup();
         }
         entries.push(row);
         i += 1;
@@ -724,5 +787,120 @@ Host *
             workbench.connection_meta[&application.id].jump_profile_ids,
             existing_route
         );
+    }
+
+    #[test]
+    fn literal_host_aliases_with_colons_slashes_and_malformed_proxyjump_do_not_break_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        fs::write(
+            &file,
+            r#"Host prod:web
+ HostName 10.0.0.10
+ Port 2222
+ User ops
+Host team/api
+ HostName 10.0.0.11
+ User deploy
+Host mysql:3306
+ HostName 10.0.0.12
+ Port 22
+ User dba
+ ProxyJump prod:web
+Host broken-jump
+ HostName 10.0.0.13
+ User bob
+ ProxyJump bastion:badport
+"#,
+        )
+        .unwrap();
+
+        let entries = parse(&file).unwrap();
+        assert_eq!(entries.len(), 4);
+
+        assert_eq!(entries[0].alias, "prod:web");
+        assert_eq!(entries[0].host, "10.0.0.10");
+        assert_eq!(entries[0].port, 2222);
+        assert!(!entries[0].blocked);
+
+        assert_eq!(entries[1].alias, "team/api");
+        assert_eq!(entries[1].host, "10.0.0.11");
+        assert!(!entries[1].blocked);
+
+        assert_eq!(entries[2].alias, "mysql:3306");
+        assert_eq!(entries[2].host, "10.0.0.12");
+        assert_eq!(entries[2].port, 22);
+        assert_eq!(entries[2].jumps, vec!["prod:web"]);
+        assert!(!entries[2].blocked);
+
+        assert_eq!(entries[3].alias, "broken-jump");
+        assert!(entries[3].blocked);
+        assert!(entries[3].warnings.contains(&"ProxyJump".to_owned()));
+
+        let selections = entries[..3]
+            .iter()
+            .map(|entry| Selection {
+                entry: entry.clone(),
+                name: entry.alias.clone(),
+                identity: None,
+                forward_agent: false,
+            })
+            .collect();
+        let (bundle, skipped) = prepare_import(entries, selections, &[]).unwrap();
+        assert!(skipped.is_empty());
+        let mut wb = crate::domain::WorkbenchState::default();
+        let imported = crate::unpack_connections(bundle, &[], &mut wb).unwrap();
+        let prod_web = imported.iter().find(|p| p.name == "prod:web").unwrap();
+        let mysql = imported.iter().find(|p| p.name == "mysql:3306").unwrap();
+        assert_eq!(
+            wb.connection_meta[&mysql.id].jump_profile_ids,
+            vec![prod_web.id.clone()]
+        );
+    }
+
+    #[test]
+    fn include_skips_directories_and_isolates_host_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf_d = dir.path().join("conf.d");
+        fs::create_dir_all(conf_d.join("archive")).unwrap();
+        fs::write(
+            conf_d.join("01-work.conf"),
+            "Host work-only\n HostName 10.1.0.1\n User workuser\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("prod-extra.conf"),
+            "User produser\nHost prod-db\n Port 2202\n",
+        )
+        .unwrap();
+        let file = dir.path().join("config");
+        fs::write(
+            &file,
+            r#"Host prod-*
+ Include prod-extra.conf
+ Port 2220
+Host prod-web
+ HostName 10.2.0.1
+Host prod-db
+ HostName 10.2.0.2
+Host *
+ Include conf.d/*
+ User globaluser
+Host home-box
+ HostName 10.3.0.1
+"#,
+        )
+        .unwrap();
+
+        let entries = parse(&file).unwrap();
+        let by_alias = |alias: &str| entries.iter().find(|e| e.alias == alias).unwrap();
+
+        assert_eq!(by_alias("work-only").username, "workuser");
+        assert_eq!(by_alias("home-box").username, "globaluser");
+        assert_eq!(by_alias("home-box").port, 22);
+        assert_eq!(by_alias("prod-web").username, "produser");
+        assert_eq!(by_alias("prod-web").port, 2220);
+        assert_eq!(by_alias("prod-db").username, "produser");
+        assert_eq!(by_alias("prod-db").port, 2202);
     }
 }

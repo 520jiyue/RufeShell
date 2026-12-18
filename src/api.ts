@@ -10,6 +10,7 @@ import type {
   ConflictPolicy,
   Connection,
   ConnectionDraft,
+  ConnectionMeta,
   DockerComposeProject,
   DockerContainer,
   DockerImage,
@@ -143,10 +144,32 @@ export function friendlyError(error: unknown): string {
 
 export const api = {
   listConnections: () => invoke<Connection[]>("list_connections"),
-  saveConnection: (draft: ConnectionDraft, password: string | null) =>
-    invoke<Connection>("save_connection", { draft, password }),
-  updateConnection: (id: string, draft: ConnectionDraft, password: string | null) =>
-    invoke<Connection>("update_connection", { id, draft, password }),
+  saveConnection: (
+    draft: ConnectionDraft,
+    password: string | null,
+    meta?: ConnectionMeta,
+    proxyPassword?: string | null,
+  ) =>
+    invoke<Connection>("save_connection", {
+      draft,
+      password,
+      meta: meta ?? null,
+      proxyPassword: proxyPassword ?? null,
+    }),
+  updateConnection: (
+    id: string,
+    draft: ConnectionDraft,
+    password: string | null,
+    meta?: ConnectionMeta,
+    proxyPassword?: string | null,
+  ) =>
+    invoke<Connection>("update_connection", {
+      id,
+      draft,
+      password,
+      meta: meta ?? null,
+      proxyPassword: proxyPassword ?? null,
+    }),
   duplicateConnection: (id: string) =>
     invoke<Connection>("duplicate_connection", { id }),
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),

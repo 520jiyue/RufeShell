@@ -222,28 +222,110 @@ fn list_connections(state: State<'_, AppState>) -> Result<Vec<ConnectionProfile>
     state.store.list()
 }
 
+fn validate_connection_meta(
+    profile: &ConnectionProfile,
+    meta: &domain::ConnectionMeta,
+    existing: &[ConnectionProfile],
+    wb: &WorkbenchState,
+) -> Result<(), AppError> {
+    if let Some(proxy) = &meta.proxy {
+        proxy.validate()?;
+    }
+    if let Some(alias) = meta
+        .host_key_alias
+        .as_deref()
+        .map(str::trim)
+        .filter(|alias| !alias.is_empty())
+    {
+        if alias.starts_with('#') || alias.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(AppError::InvalidRoute);
+        }
+    }
+    let mut profiles: Vec<ConnectionProfile> = existing
+        .iter()
+        .filter(|item| item.id != profile.id)
+        .cloned()
+        .collect();
+    profiles.push(profile.clone());
+    let mut preview_wb = wb.clone();
+    preview_wb
+        .connection_meta
+        .insert(profile.id.clone(), meta.clone());
+    route_profiles(&profile.id, &profiles, &preview_wb)?;
+    Ok(())
+}
+
 #[tauri::command]
 fn save_connection(
     draft: ConnectionDraft,
     password: Option<String>,
+    meta: Option<domain::ConnectionMeta>,
+    proxy_password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
     let profile = ConnectionProfile::from_draft(draft)?;
-    let secret = password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
-    match profile.auth {
-        AuthKind::KeyboardInteractive => {}
-        domain::AuthKind::Password => {
-            let secret = secret
-                .ok_or_else(|| AppError::Validation("使用密码认证时必须填写密码".into()))?;
-            credentials::save(&profile.id, &secret)?;
-        }
-        domain::AuthKind::PrivateKey => {
-            if let Some(passphrase) = secret {
-                credentials::save(&profile.id, &passphrase)?;
-            }
-        }
+    let existing = state.store.list()?;
+    let original_wb = state.workbench.load()?;
+    if let Some(meta) = &meta {
+        validate_connection_meta(&profile, meta, &existing, &original_wb)?;
     }
-    state.store.upsert(profile.clone())?;
+    let secret =
+        password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
+    let ssh_secret = match profile.auth {
+        AuthKind::KeyboardInteractive => None,
+        domain::AuthKind::Password => Some(
+            secret.ok_or_else(|| AppError::Validation("使用密码认证时必须填写密码".into()))?,
+        ),
+        domain::AuthKind::PrivateKey => secret,
+    };
+    let proxy_secret = proxy_password.filter(|value| !value.is_empty());
+    let proxy_cred_id = format!("proxy:{}", profile.id);
+    let save_proxy_cred = meta
+        .as_ref()
+        .and_then(|m| m.proxy.as_ref())
+        .is_some_and(|p| !p.username.is_empty())
+        && proxy_secret.is_some();
+
+    let mut saved_ssh_cred = false;
+    let mut saved_proxy_cred = false;
+    let mut saved_wb = false;
+    let rollback = |saved_ssh: bool, saved_proxy: bool, saved_wb: bool| {
+        if saved_wb {
+            let _ = state.workbench.save(original_wb.clone());
+        }
+        if saved_proxy {
+            let _ = credentials::delete(&proxy_cred_id);
+        }
+        if saved_ssh {
+            let _ = credentials::delete(&profile.id);
+        }
+    };
+
+    if let Some(secret) = ssh_secret {
+        credentials::save(&profile.id, &secret)?;
+        saved_ssh_cred = true;
+    }
+    if save_proxy_cred {
+        if let Err(err) = credentials::save(&proxy_cred_id, proxy_secret.as_deref().unwrap()) {
+            rollback(saved_ssh_cred, saved_proxy_cred, saved_wb);
+            return Err(err);
+        }
+        saved_proxy_cred = true;
+    }
+    if let Some(meta) = meta {
+        // Persist route/proxy metadata before exposing the profile in connections.json.
+        let mut next_wb = original_wb.clone();
+        next_wb.connection_meta.insert(profile.id.clone(), meta);
+        if let Err(err) = state.workbench.save(next_wb) {
+            rollback(saved_ssh_cred, saved_proxy_cred, saved_wb);
+            return Err(err);
+        }
+        saved_wb = true;
+    }
+    if let Err(err) = state.store.upsert(profile.clone()) {
+        rollback(saved_ssh_cred, saved_proxy_cred, saved_wb);
+        return Err(err);
+    }
     Ok(profile)
 }
 
@@ -252,35 +334,123 @@ fn update_connection(
     id: String,
     draft: ConnectionDraft,
     password: Option<String>,
+    meta: Option<domain::ConnectionMeta>,
+    proxy_password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
-    let existing = state.store.get(&id)?;
+    let existing_list = state.store.list()?;
+    let existing = existing_list
+        .iter()
+        .find(|item| item.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::Validation("连接配置不存在".into()))?;
     let prev_auth = existing.auth.clone();
     let prev_key_path = existing.private_key_path.clone();
     let profile = ConnectionProfile::with_id(id.clone(), draft)?;
-    if existing.host != profile.host
+    let original_wb = state.workbench.load()?;
+    let prev_meta = original_wb.connection_meta.get(&id).cloned();
+    let endpoint_changed = existing.host != profile.host
         || existing.port != profile.port
-        || existing.username != profile.username
-    {
-        let mut wb = state.workbench.load()?;
-        if let Some(meta) = wb.connection_meta.get_mut(&id).filter(|meta| meta.agent_forward) {
-            meta.agent_forward = false;
-            state.workbench.save(wb)?;
+        || existing.username != profile.username;
+    if let Some(next_meta) = &meta {
+        validate_connection_meta(&profile, next_meta, &existing_list, &original_wb)?;
+    }
+
+    let proxy_cred_id = format!("proxy:{id}");
+    let proxy_secret = proxy_password.filter(|value| !value.is_empty());
+    let mut clear_proxy_cred = false;
+    let mut wrote_proxy_cred = false;
+    let mut prev_proxy_secret: Option<String> = None;
+    if let Some(next_meta) = &meta {
+        let has_proxy_user = next_meta
+            .proxy
+            .as_ref()
+            .is_some_and(|p| !p.username.is_empty());
+        if has_proxy_user {
+            if let Some(secret) = &proxy_secret {
+                prev_proxy_secret = credentials::get(&proxy_cred_id).ok();
+                credentials::save(&proxy_cred_id, secret)?;
+                wrote_proxy_cred = true;
+            }
+        } else if prev_meta
+            .as_ref()
+            .and_then(|m| m.proxy.as_ref())
+            .is_some_and(|p| !p.username.is_empty())
+        {
+            clear_proxy_cred = true;
         }
+    }
+
+    let restore_proxy_cred = || {
+        if !wrote_proxy_cred {
+            return;
+        }
+        if let Some(prev) = &prev_proxy_secret {
+            let _ = credentials::save(&proxy_cred_id, prev);
+        } else {
+            let _ = credentials::delete(&proxy_cred_id);
+        }
+    };
+
+    let mut next_wb = original_wb.clone();
+    let mut wb_changed = false;
+    let mut should_revoke = endpoint_changed;
+    if let Some(next_meta) = meta {
+        if prev_meta.as_ref().is_some_and(|m| {
+            m.agent_forward
+                && (!next_meta.agent_forward || m.host_key_alias != next_meta.host_key_alias)
+        }) {
+            should_revoke = true;
+        }
+        next_wb.connection_meta.insert(id.clone(), next_meta);
+        wb_changed = true;
+    } else if endpoint_changed {
+        if let Some(meta) = next_wb
+            .connection_meta
+            .get_mut(&id)
+            .filter(|meta| meta.agent_forward)
+        {
+            meta.agent_forward = false;
+            wb_changed = true;
+        }
+    }
+
+    if wb_changed {
+        if let Err(err) = state.workbench.save(next_wb) {
+            restore_proxy_cred();
+            return Err(err);
+        }
+    }
+
+    let secret =
+        password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
+    let commit = (|| -> Result<(), AppError> {
+        if prev_auth != profile.auth
+            || (profile.auth == domain::AuthKind::PrivateKey
+                && prev_key_path != profile.private_key_path
+                && secret.is_none())
+        {
+            credentials::delete(&profile.id)?;
+        }
+        if let Some(secret) = secret {
+            credentials::save(&profile.id, &secret)?;
+        }
+        if clear_proxy_cred {
+            credentials::delete(&proxy_cred_id)?;
+        }
+        state.store.upsert(profile.clone())
+    })();
+
+    if let Err(err) = commit {
+        if wb_changed {
+            let _ = state.workbench.save(original_wb);
+        }
+        restore_proxy_cred();
+        return Err(err);
+    }
+    if should_revoke {
         state.revoke_agent(&id);
     }
-    let secret = password.filter(|value| profile.auth != AuthKind::KeyboardInteractive && !value.is_empty());
-    if prev_auth != profile.auth
-        || (profile.auth == domain::AuthKind::PrivateKey
-            && prev_key_path != profile.private_key_path
-            && secret.is_none())
-    {
-        credentials::delete(&profile.id)?;
-    }
-    if let Some(secret) = secret {
-        credentials::save(&profile.id, &secret)?;
-    }
-    state.store.upsert(profile.clone())?;
     Ok(profile)
 }
 
@@ -389,7 +559,12 @@ fn connection_bundle(
             let index = profiles
                 .iter()
                 .position(|p| p.id == *jump)
-                .ok_or(AppError::InvalidRoute)?;
+                .ok_or_else(|| {
+                    AppError::Validation(format!(
+                        "连接「{}」引用了已删除的跳板主机，请先更新其跳板配置后再导出",
+                        profile.name
+                    ))
+                })?;
             *jump = format!("entry:{index}");
         }
         connections.push(ExportedConnection {
@@ -441,6 +616,19 @@ fn unpack_connections(
         }
     }
     for (id, mut meta) in metadata {
+        if let Some(proxy) = &meta.proxy {
+            proxy.validate()?;
+        }
+        if let Some(alias) = meta
+            .host_key_alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|alias| !alias.is_empty())
+        {
+            if alias.starts_with('#') || alias.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(AppError::InvalidRoute);
+            }
+        }
         for jump in &mut meta.jump_profile_ids {
             *jump = jump
                 .strip_prefix("entry:")
@@ -647,6 +835,63 @@ mod connection_bundle_tests {
                 .as_slice(),
             [gateway.id.as_str(), imported[0].id.as_str()]
         );
+    }
+
+    #[test]
+    fn export_names_affected_connection_when_jump_host_is_deleted() {
+        let target = profile("target-id", "Prod API", "app.invalid");
+        let mut workbench = WorkbenchState::default();
+        workbench.connection_meta.insert(
+            target.id.clone(),
+            domain::ConnectionMeta {
+                jump_profile_ids: vec!["deleted-bastion".into()],
+                ..Default::default()
+            },
+        );
+        let err = connection_bundle(vec![target], &workbench).unwrap_err();
+        match err {
+            AppError::Validation(msg) => assert!(msg.contains("Prod API"), "unexpected error: {msg}"),
+            other => panic!("expected validation error naming connection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unpack_connections_rejects_invalid_proxy_and_host_key_alias() {
+        let base_entry = || ExportedConnection {
+            name: "App".into(),
+            host: "app.invalid".into(),
+            port: 22,
+            username: "deploy".into(),
+            auth: AuthKind::KeyboardInteractive,
+            private_key_path: None,
+            meta: domain::ConnectionMeta::default(),
+        };
+
+        let mut bad_proxy = base_entry();
+        bad_proxy.meta.proxy = Some(proxy::ProxyConfig {
+            kind: proxy::ProxyKind::Http,
+            host: "proxy.invalid".into(),
+            port: 0,
+            username: String::new(),
+        });
+        let bundle = ConnectionBundle {
+            schema_version: 1,
+            exported_at: 0,
+            connections: vec![bad_proxy],
+        };
+        assert!(unpack_connections(bundle, &[], &mut WorkbenchState::default()).is_err());
+
+        let mut bad_alias = base_entry();
+        bad_alias.meta.host_key_alias = Some("#invalid alias".into());
+        let bundle = ConnectionBundle {
+            schema_version: 1,
+            exported_at: 0,
+            connections: vec![bad_alias],
+        };
+        assert!(matches!(
+            unpack_connections(bundle, &[], &mut WorkbenchState::default()),
+            Err(AppError::InvalidRoute)
+        ));
     }
 }
 

@@ -1,6 +1,6 @@
 import { api, dialogs, friendlyError } from "../api.ts";
 import { t } from "../i18n/index.ts";
-import { flushWorkbenchState, getConnectionMeta, state } from "../state.ts";
+import { defaultConnectionMeta, flushWorkbenchState, getConnectionMeta, state } from "../state.ts";
 import type { AuthKind, Connection, ProxyKind, Session } from "../types.ts";
 import { icon } from "../icons.ts";
 import { initSshAuth } from "./sshAuth.ts";
@@ -269,14 +269,9 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
       if (jumpIds.some(id => !state.connections.has(id)) || (hostKeyAlias && /^#|\s/.test(hostKeyAlias))) {
         throw new Error(t("err.invalidRoute"));
       }
-      const profile = editingConnectionId
-        ? await api.updateConnection(editingConnectionId, draft, password)
-        : await api.saveConnection(draft, password);
-
-      const previousMeta = getConnectionMeta(profile.id);
       const wasEditing = Boolean(editingConnectionId);
-      editingConnectionId = profile.id;
-      state.workbench.connection_meta[profile.id] = {
+      const previousMeta = editingConnectionId ? getConnectionMeta(editingConnectionId) : defaultConnectionMeta();
+      const nextMeta = {
         ...previousMeta,
         group: String(data.get("group") ?? "").trim(),
         tags,
@@ -290,9 +285,12 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
         jump_profile_ids: [...jumpIds],
         host_key_alias: hostKeyAlias,
       };
-      if (proxy?.username && proxyPassword) await api.saveProxyPassword(profile.id, proxyPassword);
-      else if (!proxy?.username && existingMeta?.proxy?.username) await api.saveProxyPassword(profile.id, null);
       await flushWorkbenchState(true);
+      const profile = editingConnectionId
+        ? await api.updateConnection(editingConnectionId, draft, password, nextMeta, proxyPassword)
+        : await api.saveConnection(draft, password, nextMeta, proxyPassword);
+
+      state.workbench.connection_meta[profile.id] = nextMeta;
       state.connections.set(profile.id, profile);
       callbacks.onConnectionSaved();
       $<HTMLDialogElement>("#connection-dialog").close();

@@ -487,3 +487,230 @@ async fn agent_unavailable_rejected_or_revoked_while_connecting() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tauri_connection_save_update_delete_and_export_are_atomic() {
+    use crate::{AppState, ConnectionProfile, Store, WorkbenchState, WorkbenchStore};
+    use serde_json::json;
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test,
+        webview::InvokeRequest,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test::mock_builder()
+        .manage(AppState {
+            store: Store::open(dir.path().into()).unwrap(),
+            workbench: WorkbenchStore::open(dir.path().into()).unwrap(),
+            host_keys: Arc::new(HostKeyStore::open(dir.path().into()).unwrap()),
+            sessions: Arc::new(SessionManager::new()),
+            attempts: Default::default(),
+            local_pty: Default::default(),
+            transfers: Default::default(),
+            forwards: Default::default(),
+            tray_items: Default::default(),
+            instance_guard: Default::default(),
+        })
+        .invoke_handler(tauri::generate_handler![
+            crate::list_connections,
+            crate::save_connection,
+            crate::update_connection,
+            crate::delete_connection,
+            crate::export_connections,
+            crate::load_workbench_state
+        ])
+        .build(test::mock_context(test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let invoke = |cmd: &str, body| {
+        test::get_ipc_response(
+            &window,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: test::INVOKE_KEY.into(),
+            },
+        )
+    };
+
+    // 1. Saving a connection with a dangling jump ID or invalid proxy must fail without writing anything.
+    let bad_route = json!({
+        "draft": {
+            "name": "Orphan Target",
+            "host": "target.invalid",
+            "port": 22,
+            "username": "ops",
+            "auth": "keyboard_interactive",
+            "private_key_path": null
+        },
+        "password": null,
+        "meta": {
+            "jump_profile_ids": ["non-existent-jump"],
+            "agent_forward": false,
+            "proxy": null
+        },
+        "proxyPassword": null
+    });
+    let err = invoke("save_connection", bad_route).err().unwrap();
+    assert_eq!(err["code"], "invalid_route");
+
+    let bad_proxy = json!({
+        "draft": {
+            "name": "Bad Proxy",
+            "host": "target.invalid",
+            "port": 22,
+            "username": "ops",
+            "auth": "keyboard_interactive",
+            "private_key_path": null
+        },
+        "password": null,
+        "meta": {
+            "jump_profile_ids": [],
+            "agent_forward": false,
+            "proxy": { "kind": "http", "host": "proxy.invalid", "port": 0, "username": "" }
+        },
+        "proxyPassword": null
+    });
+    let err = invoke("save_connection", bad_proxy).err().unwrap();
+    assert_eq!(err["code"], "validation");
+
+    let profiles = invoke("list_connections", json!({}))
+        .unwrap()
+        .deserialize::<Vec<ConnectionProfile>>()
+        .unwrap();
+    assert!(profiles.is_empty(), "failed saves must not leave orphan profiles");
+    let wb = invoke("load_workbench_state", json!({}))
+        .unwrap()
+        .deserialize::<WorkbenchState>()
+        .unwrap();
+    assert!(wb.connection_meta.is_empty());
+
+    // 2. Atomically save Bastion and Target referencing Bastion + upstream proxy.
+    let bastion = invoke(
+        "save_connection",
+        json!({
+            "draft": {
+                "name": "Bastion",
+                "host": "bastion.invalid",
+                "port": 22,
+                "username": "ops",
+                "auth": "keyboard_interactive",
+                "private_key_path": null
+            },
+            "password": null,
+            "meta": {
+                "group": "Infra",
+                "jump_profile_ids": [],
+                "agent_forward": false,
+                "proxy": null
+            },
+            "proxyPassword": null
+        }),
+    )
+    .unwrap()
+    .deserialize::<ConnectionProfile>()
+    .unwrap();
+
+    let target = invoke(
+        "save_connection",
+        json!({
+            "draft": {
+                "name": "Prod API",
+                "host": "api.internal",
+                "port": 22,
+                "username": "deploy",
+                "auth": "keyboard_interactive",
+                "private_key_path": null
+            },
+            "password": null,
+            "meta": {
+                "group": "Prod",
+                "jump_profile_ids": [bastion.id],
+                "host_key_alias": "prod-api-key",
+                "agent_forward": false,
+                "proxy": { "kind": "socks5", "host": "127.0.0.1", "port": 1080, "username": "" }
+            },
+            "proxyPassword": null
+        }),
+    )
+    .unwrap()
+    .deserialize::<ConnectionProfile>()
+    .unwrap();
+
+    let wb = invoke("load_workbench_state", json!({}))
+        .unwrap()
+        .deserialize::<WorkbenchState>()
+        .unwrap();
+    assert_eq!(
+        wb.connection_meta[&target.id].jump_profile_ids,
+        vec![bastion.id.clone()]
+    );
+    assert_eq!(
+        wb.connection_meta[&target.id].proxy.as_ref().unwrap().port,
+        1080
+    );
+
+    // 3. Updating Bastion to create an indirect cycle (Bastion -> Target -> Bastion) must be rejected atomically.
+    let cycle_err = invoke(
+        "update_connection",
+        json!({
+            "id": bastion.id,
+            "draft": {
+                "name": "Bastion Renamed",
+                "host": "bastion.invalid",
+                "port": 22,
+                "username": "ops",
+                "auth": "keyboard_interactive",
+                "private_key_path": null
+            },
+            "password": null,
+            "meta": {
+                "group": "Infra",
+                "jump_profile_ids": [target.id],
+                "agent_forward": false,
+                "proxy": null
+            },
+            "proxyPassword": null
+        }),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(cycle_err["code"], "invalid_route");
+    let profiles = invoke("list_connections", json!({}))
+        .unwrap()
+        .deserialize::<Vec<ConnectionProfile>>()
+        .unwrap();
+    assert_eq!(
+        profiles.iter().find(|p| p.id == bastion.id).unwrap().name,
+        "Bastion"
+    );
+
+    // 4. Deleting Bastion and exporting must return a clear error naming "Prod API" without writing a broken bundle.
+    invoke("delete_connection", json!({ "id": bastion.id })).unwrap();
+    let export_path = dir.path().join("export.json");
+    let export_err = invoke(
+        "export_connections",
+        json!({ "path": export_path.to_string_lossy() }),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(export_err["code"], "validation");
+    assert!(export_err["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Prod API"));
+    assert!(!export_path.exists());
+}
