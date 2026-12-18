@@ -1,7 +1,7 @@
 import { api } from "../api.ts";
 import { LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
 import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
-import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, TERMINAL_THEMES } from "../themes.ts";
+import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, resolveFontPresetValue, TERMINAL_THEMES } from "../themes.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
 import { syncSelectUI } from "./selects.ts";
 import { syncLocalAdminToggle } from "./connections.ts";
@@ -27,9 +27,7 @@ function populateSettingsSelects(): void {
   fontSelect.innerHTML = FONT_PRESETS.map(
     item => `<option value='${escapeHtml(item.value)}'>${escapeHtml(getFontLabel(item))}</option>`,
   ).join("");
-  fontSelect.value = FONT_PRESETS.some(item => item.value === currentFont)
-    ? currentFont
-    : FONT_PRESETS[0].value;
+  fontSelect.value = resolveFontPresetValue(currentFont);
 
   const themeSelect = $<HTMLSelectElement>("#setting-theme");
   const currentTheme = themeSelect.value || s.theme;

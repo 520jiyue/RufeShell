@@ -1,6 +1,6 @@
 import { api } from "./api.ts";
 import { setLanguage } from "./i18n/index.ts";
-import { applyAppTheme } from "./themes.ts";
+import { applyAppTheme, DEFAULT_TERMINAL_FONT, resolveFontPresetValue } from "./themes.ts";
 import type {
   AlertLogEntry,
   AlertRule,
@@ -60,7 +60,7 @@ export function defaultSettings(): TerminalSettings {
     close_action: "ask",
     local_shell_privilege: "ask",
     auto_check_updates: true,
-    font_family: '"Cascadia Mono", Consolas, monospace',
+    font_family: DEFAULT_TERMINAL_FONT,
     font_size: 14,
     theme: "obsidian-emerald",
     copy_on_select: false,
@@ -247,6 +247,7 @@ export async function loadWorkbenchState(): Promise<void> {
       settings: {
         ...defaults,
         ...(loaded.settings ?? {}),
+        font_family: resolveFontPresetValue(loaded.settings?.font_family),
         metrics_visible: {
           ...defaultMetricsVisibility(),
           ...(loaded.settings?.metrics_visible ?? {}),

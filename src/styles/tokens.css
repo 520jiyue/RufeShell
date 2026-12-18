@@ -1,6 +1,14 @@
 :root {
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Cascadia Mono", "SF Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
+
+  --font-size-2xs: 10px;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-lg: 18px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 30px;
 
   /* Default Dark Theme: Obsidian Emerald */
   --bg-canvas: #090d0f;
@@ -57,6 +65,7 @@
   --radius-lg: 14px;
 
   font-family: var(--font-sans);
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   background: var(--bg-canvas);
   font-synthesis: none;
@@ -355,7 +364,7 @@ svg {
 
 .muted {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   margin-left: 10px;
   font-family: var(--font-mono);
 }
@@ -409,7 +418,7 @@ svg {
   border-radius: 8px;
   padding: 9px 16px;
   border: 1px solid transparent;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   transition: all 0.16s ease;
 }
@@ -509,7 +518,7 @@ svg {
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   text-align: left;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
@@ -586,7 +595,7 @@ svg {
   border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   text-align: left;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -610,7 +619,7 @@ svg {
 }
 
 .ui-select-check {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--accent-bright);
   flex: none;
 }
@@ -618,16 +627,16 @@ svg {
 .sidebar-filters .ui-select-trigger {
   height: 30px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   border-radius: 7px;
   border-color: var(--border);
   color: var(--text-secondary);
 }
 
 dialog .ui-select-trigger {
-  height: 37px;
+  height: 36px;
   padding: 0 12px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .modal-toolbar .ui-select {
@@ -645,7 +654,7 @@ dialog .ui-select-trigger {
 .ui-select.is-dual-quick .ui-select-trigger {
   height: 30px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   border-radius: 7px;
 }
 
@@ -656,7 +665,7 @@ dialog .ui-select-trigger {
 .ui-select.is-compact .ui-select-trigger {
   height: 26px;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   border-radius: 6px;
 }
 

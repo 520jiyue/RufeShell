@@ -208,13 +208,28 @@ export const TERMINAL_THEMES: TerminalThemeOption[] = [
   },
 ];
 
+const MONO_FALLBACK = '"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace';
+
 export const FONT_PRESETS = [
-  { label: "Cascadia Mono", labelKey: null, value: '"Cascadia Mono", Consolas, monospace' },
-  { label: "Consolas", labelKey: null, value: 'Consolas, "Courier New", monospace' },
-  { label: "JetBrains Mono", labelKey: null, value: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace' },
-  { label: "Fira Code", labelKey: null, value: '"Fira Code", "Cascadia Mono", Consolas, monospace' },
-  { label: "", labelKey: "font.systemMono" as TranslationKey, value: "monospace" },
+  { label: "Cascadia Mono", labelKey: null, value: `"Cascadia Mono", ${MONO_FALLBACK}` },
+  { label: "Consolas", labelKey: null, value: `Consolas, "SF Mono", Menlo, "Courier New", monospace` },
+  { label: "JetBrains Mono", labelKey: null, value: `"JetBrains Mono", "Cascadia Mono", ${MONO_FALLBACK}` },
+  { label: "Fira Code", labelKey: null, value: `"Fira Code", "Cascadia Mono", ${MONO_FALLBACK}` },
+  { label: "", labelKey: "font.systemMono" as TranslationKey, value: "ui-monospace, monospace" },
 ];
+
+export const DEFAULT_TERMINAL_FONT = FONT_PRESETS[0].value;
+
+export function resolveFontPresetValue(saved?: string): string {
+  if (!saved) return DEFAULT_TERMINAL_FONT;
+  const exact = FONT_PRESETS.find(item => item.value === saved);
+  if (exact) return exact.value;
+  const primary = saved.split(",")[0]?.trim().replace(/^["']|["']$/g, "").toLowerCase();
+  if (primary === "monospace" || primary === "ui-monospace") {
+    return FONT_PRESETS[FONT_PRESETS.length - 1].value;
+  }
+  return FONT_PRESETS.find(item => item.label && item.label.toLowerCase() === primary)?.value ?? DEFAULT_TERMINAL_FONT;
+}
 
 export function getThemeLabel(option: TerminalThemeOption): string {
   return t(option.labelKey);

@@ -320,6 +320,9 @@ impl Default for AlertRule {
     }
 }
 
+pub const DEFAULT_FONT_FAMILY: &str =
+    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", ui-monospace, monospace";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
@@ -353,7 +356,7 @@ impl Default for TerminalSettings {
             close_action: "ask".into(),
             local_shell_privilege: "ask".into(),
             auto_check_updates: true,
-            font_family: "\"Cascadia Mono\", Consolas, monospace".into(),
+            font_family: DEFAULT_FONT_FAMILY.into(),
             font_size: 14,
             theme: "obsidian-emerald".into(),
             copy_on_select: false,
