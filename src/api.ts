@@ -46,6 +46,7 @@ const APP_ERROR_CODES = new Set<AppErrorCode>([
   "connection_cancelled",
   "challenge_expired",
   "invalid_route",
+  "default_ssh_config_missing",
   "interactive_failed",
   "agent_unavailable",
   "agent_rejected",
@@ -109,6 +110,8 @@ export function friendlyError(error: unknown): string {
         return t("err.challengeExpired");
       case "invalid_route":
         return t("err.invalidRoute");
+      case "default_ssh_config_missing":
+        return t("err.defaultSshConfigMissing");
       case "interactive_failed":
         return t("err.interactiveFailed");
       case "agent_unavailable":

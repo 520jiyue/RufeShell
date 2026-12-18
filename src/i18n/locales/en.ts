@@ -479,6 +479,7 @@ export const en = {
   "err.connectionCancelled": "Connection cancelled",
   "err.challengeExpired": "Authentication request expired. Please reconnect.",
   "err.invalidRoute": "Check the host key alias and jump hosts for missing entries, duplicates or cycles. Up to 8 jump hosts are supported.",
+  "err.defaultSshConfigMissing": "Could not find ~/.ssh/config. Click Browse to open another SSH configuration file.",
   "err.interactiveFailed": "Interactive authentication failed. Please reconnect.",
   "err.agentUnavailable": "Local SSH agent unavailable. Check the service or turn off forwarding for this host.",
   "err.agentRejected": "The destination server did not accept SSH agent forwarding.",

@@ -15,6 +15,7 @@ export type AppErrorCode =
   | "connection_cancelled"
   | "challenge_expired"
   | "invalid_route"
+  | "default_ssh_config_missing"
   | "interactive_failed"
   | "agent_unavailable"
   | "agent_rejected"
@@ -82,6 +83,7 @@ export interface SshConfigEntry {
   host: string;
   port: number;
   username: string;
+  auth: AuthKind;
   identity_files: string[];
   jumps: string[];
   forward_agent: boolean;

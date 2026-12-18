@@ -69,6 +69,7 @@ function showSshConfigPreview(): void {
         const existing = [...state.connections.values()].find(p => p.name.toLowerCase() === entry.alias.toLowerCase());
         const duplicate = existing && existing.host === entry.host && existing.port === entry.port && existing.username === entry.username;
         const details = [...entry.warnings];
+        if (entry.auth === "keyboard_interactive") details.push(t("conn.authInteractive"));
         if (existing) details.push(t(duplicate ? "import.duplicate" : "import.conflict"));
         if (entry.jumps.length) details.push(t("sidebar.sshConfigJumps", { jumps: entry.jumps.join(" → ") }));
         if (entry.host_key_alias) details.push("HostKeyAlias " + entry.host_key_alias);

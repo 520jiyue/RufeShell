@@ -477,6 +477,7 @@ export const zhCN = {
   "err.connectionCancelled": "已取消连接",
   "err.challengeExpired": "认证请求已过期，请重新连接",
   "err.invalidRoute": "请检查主机密钥别名、跳板是否缺失、重复或循环，最多可用 8 个跳板",
+  "err.defaultSshConfigMissing": "找不到 ~/.ssh/config，请点击“选择文件”打开其他 SSH 配置。",
   "err.interactiveFailed": "交互式认证失败，请重新连接",
   "err.agentUnavailable": "无法连接本机 SSH Agent，请检查本机服务或关闭该目标的转发。",
   "err.agentRejected": "目标服务器未接受 SSH Agent 转发请求。",

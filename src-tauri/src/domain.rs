@@ -25,6 +25,8 @@ pub enum AppError {
     ChallengeExpired,
     #[error("跳板路径无效，请检查重复、循环、缺失的连接及总跳数（最多 8 跳）")]
     InvalidRoute,
+    #[error("找不到 ~/.ssh/config，请选择 SSH 配置文件")]
+    DefaultSshConfigMissing,
     #[error("交互式认证失败")]
     InteractiveFailed,
     #[error("无法连接本机 SSH Agent，请检查本机服务或关闭该目标的转发")]
@@ -57,6 +59,7 @@ impl AppError {
             Self::ConnectionCancelled => "connection_cancelled",
             Self::ChallengeExpired => "challenge_expired",
             Self::InvalidRoute => "invalid_route",
+            Self::DefaultSshConfigMissing => "default_ssh_config_missing",
             Self::InteractiveFailed => "interactive_failed",
             Self::AgentUnavailable => "agent_unavailable",
             Self::AgentRejected => "agent_rejected",

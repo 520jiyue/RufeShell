@@ -17,6 +17,7 @@ pub struct SshConfigEntry {
     pub host: String,
     pub port: u16,
     pub username: String,
+    pub auth: AuthKind,
     pub identity_files: Vec<String>,
     pub jumps: Vec<String>,
     pub forward_agent: bool,
@@ -162,7 +163,20 @@ impl Config {
                         values.insert("proxyjump", value);
                     }
                 }
-                "hostname" | "user" | "port" | "hostkeyalias" | "forwardagent" => {
+                "challengeresponseauthentication" => {
+                    values
+                        .entry("kbdinteractiveauthentication")
+                        .or_insert(value);
+                }
+                "hostname"
+                | "user"
+                | "port"
+                | "hostkeyalias"
+                | "forwardagent"
+                | "preferredauthentications"
+                | "kbdinteractiveauthentication"
+                | "passwordauthentication"
+                | "pubkeyauthentication" => {
                     values.entry(key).or_insert(value);
                 }
                 "localcommand" | "remotecommand" | "identityagent" | "certificatefile"
@@ -189,6 +203,37 @@ impl Config {
             .get("hostname")
             .unwrap_or(&alias)
             .replace("%h", alias);
+        // Profiles have one primary method. Keep the existing key/password
+        // default unless the host specifies a different order or disables one.
+        let enabled = |option: &str| {
+            !values
+                .get(option)
+                .is_some_and(|v| v.eq_ignore_ascii_case("no"))
+        };
+        let preferred = values
+            .get("preferredauthentications")
+            .copied()
+            .unwrap_or("publickey,password,keyboard-interactive");
+        let auth = preferred
+            .split(',')
+            .find_map(|method| match method.to_ascii_lowercase().as_str() {
+                "publickey" if !keys.is_empty() && enabled("pubkeyauthentication") => {
+                    Some(AuthKind::PrivateKey)
+                }
+                "keyboard-interactive" if enabled("kbdinteractiveauthentication") => {
+                    Some(AuthKind::KeyboardInteractive)
+                }
+                "password" if enabled("passwordauthentication") => Some(AuthKind::Password),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                blocked = true;
+                warnings.push("PreferredAuthentications".into());
+                AuthKind::Password
+            });
+        if auth != AuthKind::PrivateKey {
+            keys.clear();
+        }
         let identity_files = keys
             .into_iter()
             .map(|k| {
@@ -219,6 +264,7 @@ impl Config {
             host,
             port,
             username,
+            auth,
             identity_files,
             jumps,
             forward_agent,
@@ -320,12 +366,18 @@ pub fn parse(path: &Path) -> Result<Vec<SshConfigEntry>, AppError> {
 
 #[tauri::command]
 pub async fn preview_ssh_config(path: Option<String>) -> Result<Vec<SshConfigEntry>, AppError> {
-    let path = path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| expand_home("~/.ssh/config"));
-    tokio::task::spawn_blocking(move || parse(&path))
-        .await
-        .map_err(|err| AppError::Io(err.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let Some(path) = path else {
+            let default = expand_home("~/.ssh/config");
+            if !default.try_exists()? {
+                return Err(AppError::DefaultSshConfigMissing);
+            }
+            return parse(&default);
+        };
+        parse(Path::new(&path))
+    })
+    .await
+    .map_err(|err| AppError::Io(err.to_string()))?
 }
 
 #[derive(serde::Deserialize)]
@@ -405,11 +457,7 @@ fn prepare_import(
             host: entry.host,
             port: entry.port,
             username: entry.username,
-            auth: if selection.identity.is_some() {
-                AuthKind::PrivateKey
-            } else {
-                AuthKind::Password
-            },
+            auth: entry.auth,
             private_key_path: selection.identity,
             meta: ConnectionMeta {
                 jump_profile_ids: entry.jumps,
@@ -543,6 +591,40 @@ Host *
     }
 
     #[test]
+    fn preferred_authentication_survives_preview_and_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        fs::write(
+            &file,
+            "Host interactive\n PreferredAuthentications keyboard-interactive\n KbdInteractiveAuthentication yes\n\
+             Host key\n PreferredAuthentications publickey,keyboard-interactive\n\
+             Host disabled\n ChallengeResponseAuthentication no\n\
+             Host unsupported\n PreferredAuthentications gssapi-with-mic\n\
+             Host *\n User qa\n IdentityFile id_test\n PreferredAuthentications keyboard-interactive,password",
+        )
+        .unwrap();
+        let entries = parse(&file).unwrap();
+        assert_eq!(entries[0].auth, AuthKind::KeyboardInteractive);
+        assert!(entries[0].identity_files.is_empty());
+        assert!(entries[3].blocked);
+        let choices = entries
+            .iter()
+            .map(|entry| Selection {
+                entry: entry.clone(),
+                name: entry.alias.clone(),
+                identity: entry.identity_files.first().cloned(),
+                forward_agent: false,
+            })
+            .collect();
+        let (bundle, skipped) = prepare_import(entries, choices, &[]).unwrap();
+        assert_eq!(skipped.len(), 1);
+        let profiles = crate::unpack_connections(bundle, &[], &mut Default::default()).unwrap();
+        assert_eq!(profiles[0].auth, AuthKind::KeyboardInteractive);
+        assert_eq!(profiles[1].auth, AuthKind::PrivateKey);
+        assert_eq!(profiles[2].auth, AuthKind::Password);
+    }
+
+    #[test]
     fn external_commands_are_never_evaluated() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config");
@@ -560,6 +642,7 @@ Host *
             host: host.into(),
             port: 22,
             username: "deploy".into(),
+            auth: AuthKind::Password,
             identity_files: Vec::new(),
             jumps: jumps.iter().map(|jump| (*jump).into()).collect(),
             forward_agent: false,
