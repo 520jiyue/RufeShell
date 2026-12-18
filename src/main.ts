@@ -5,7 +5,7 @@ import "./styles/session.css";
 import "./styles/dialogs.css";
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, friendlyError, onCloseRequested } from "./api.ts";
+import { api, friendlyError, hasTauriRuntime, onCloseRequested } from "./api.ts";
 import { getLanguage, onLanguageChange, t } from "./i18n/index.ts";
 import { icon } from "./icons.ts";
 import { flushWorkbenchState, getActiveSession, loadWorkbenchState, state } from "./state.ts";
@@ -15,11 +15,10 @@ import { initDialogs, openConnectionDialog } from "./ui/dialogs.ts";
 import { initMetricsPanel, setMetricsCustomizeHandler } from "./ui/metrics.ts";
 import { initFilesPanel, loadDirectory, setDualPaneOpenHandler, toggleFilesPanel } from "./ui/files.ts";
 import { initTransfersUI, setTransferCompleteCallback } from "./ui/transfers.ts";
-import { initDualFilesUI } from "./ui/dualFiles.ts";
+import { initDualFilesUI, refreshDualPane } from "./ui/dualFiles.ts";
 import { initOpsUI, setDockerExecHandler } from "./ui/ops.ts";
 import {
   activateSessionByIndex,
-  createSession,
   cycleSessionTab,
   disconnectSession,
   initSessions,
@@ -222,7 +221,6 @@ onLanguageChange(() => void api.syncTrayLanguage(getLanguage()).catch(() => unde
 
 initDialogs({
   onConnectionSaved: renderConnections,
-  onSessionConnected: (sessionId, profile) => createSession(sessionId, profile),
 });
 
 setHistorySendHandler(sendCommandToSession);
@@ -231,15 +229,24 @@ setMetricsCustomizeHandler(openMetricsSettingsDialog);
 setDualPaneOpenHandler(() => setSessionMode("dual"));
 setDockerExecHandler((parent, cid, name) => void openDockerExecSession(parent, cid, name));
 const refreshDirTimers = new Map<string, number>();
-setTransferCompleteCallback(sessionId => {
+let dualRefreshTimer: number | undefined;
+setTransferCompleteCallback((sessionId, direction) => {
+  const session = state.sessions.get(sessionId);
+  if (!session || session.kind !== "ssh") return;
+  if (state.activeId === sessionId && session.mode === "dual") {
+    window.clearTimeout(dualRefreshTimer);
+    dualRefreshTimer = window.setTimeout(() => {
+      if (state.activeId === sessionId && session.mode === "dual") void refreshDualPane(true);
+    }, 350);
+  }
+  if (direction !== "upload") return;
   const prev = refreshDirTimers.get(sessionId);
   if (prev !== undefined) window.clearTimeout(prev);
   refreshDirTimers.set(
     sessionId,
     window.setTimeout(() => {
       refreshDirTimers.delete(sessionId);
-      const session = state.sessions.get(sessionId);
-      if (session && session.kind === "ssh") {
+      if (state.sessions.get(sessionId) === session && session.mode !== "dual") {
         void loadDirectory(sessionId, session.path);
       }
     }, 350),
@@ -284,8 +291,12 @@ initShortcuts({
   handleSnippetShortcut,
 });
 
-try {
-  await loadConnections();
-} catch (error) {
-  notify(String(error), true);
+if (hasTauriRuntime()) {
+  try {
+    await loadConnections();
+  } catch (error) {
+    notify(friendlyError(error), true);
+  }
+} else {
+  renderConnections();
 }

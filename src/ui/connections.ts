@@ -1,10 +1,16 @@
-import { api, dialogs, friendlyError, isCredentialPromptError } from "../api.ts";
+import {
+  api,
+  dialogs,
+  friendlyError,
+  getErrorCode,
+} from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
   getActiveSession,
   getConnectionMeta,
   loadWorkbenchState,
+  flushWorkbenchState,
   persistWorkbenchState,
   setConnectionMeta,
   state,
@@ -14,10 +20,12 @@ import type {
   ConnectionSortMode,
   LocalShellKind,
   LocalShellPrivilege,
+  SshConfigEntry,
   Status,
 } from "../types.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
-import { openConnectionDialog, startConnectionWithConfirmation } from "./dialogs.ts";
+import { openConnectionDialog } from "./dialogs.ts";
+import { connectSsh } from "./sshAuth.ts";
 import { createSession, openLocalTerminalSession } from "./sessions.ts";
 
 function getProfileSessionStatus(profileId: string): Status | null {
@@ -27,6 +35,104 @@ function getProfileSessionStatus(profileId: string): Status | null {
     }
   }
   return null;
+}
+
+function showSshConfigPreview(): void {
+  const dialog = document.createElement("dialog");
+  dialog.className = "wide-dialog ssh-config-preview";
+  dialog.innerHTML = `<div class="modal-shell">
+    <div class="modal-head"><h2>${t("sidebar.sshConfigPreview")}</h2>
+      <button class="icon-button" type="button" aria-label="${t("common.close")}">${icon("x")}</button></div>
+    <div class="modal-toolbar"><button class="subtle" type="button" id="ssh-default">~/.ssh/config</button>
+      <button class="subtle" type="button" id="ssh-choose">${t("conn.chooseFile")}</button></div>
+    <form class="ssh-config-form"><div class="ssh-config-list"></div>
+      <p class="form-error ssh-config-result" role="status"></p>
+      <div class="dialog-actions"><button class="subtle" type="button">${t("common.cancel")}</button>
+        <button class="primary" type="submit" disabled>${t("sidebar.sshConfigImportSelected")}</button></div>
+    </form></div>`;
+  document.body.append(dialog);
+  const list = dialog.querySelector<HTMLElement>(".ssh-config-list")!;
+  const result = dialog.querySelector<HTMLElement>(".ssh-config-result")!;
+  const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const sources = dialog.querySelectorAll<HTMLButtonElement>(".modal-toolbar button");
+  let entries: SshConfigEntry[] = [];
+  let path: string | null = null;
+  async function preview(file: string | null): Promise<void> {
+    sources.forEach(button => button.disabled = true);
+    submit.disabled = true;
+    result.textContent = "";
+    list.replaceChildren();
+    try {
+      entries = await api.previewSshConfig(file);
+      path = file;
+      list.innerHTML = entries.map((entry, index) => {
+        const existing = [...state.connections.values()].find(p => p.name.toLowerCase() === entry.alias.toLowerCase());
+        const duplicate = existing && existing.host === entry.host && existing.port === entry.port && existing.username === entry.username;
+        const details = [...entry.warnings];
+        if (entry.auth === "keyboard_interactive") details.push(t("conn.authInteractive"));
+        if (existing) details.push(t(duplicate ? "import.duplicate" : "import.conflict"));
+        if (entry.jumps.length) details.push(t("sidebar.sshConfigJumps", { jumps: entry.jumps.join(" → ") }));
+        if (entry.host_key_alias) details.push("HostKeyAlias " + entry.host_key_alias);
+        const identities = entry.identity_files.map(key => `<option>${escapeHtml(key)}</option>`).join("");
+        const disabledAttr = entry.blocked ? "disabled" : "";
+        return `<div class="ssh-config-row ${entry.blocked ? "is-blocked" : ""}">
+          <input type="checkbox" aria-label="${escapeHtml(entry.alias)}" value="${index}" ${entry.blocked ? "disabled" : "checked"}>
+          <span><input type="text" aria-label="${t("conn.name")}" value="${escapeHtml(entry.alias)}" ${disabledAttr}>
+            <small>${escapeHtml(entry.username)}@${escapeHtml(entry.host)}:${entry.port}</small>
+            ${identities ? `<select aria-label="IdentityFile" ${disabledAttr}>${identities}</select>` : ""}
+            ${entry.forward_agent ? `<label class="check-pill"><input name="agent" type="checkbox" ${disabledAttr}>${t("sidebar.sshConfigAgent")}</label>` : ""}
+            <small class="ssh-config-details">${escapeHtml(details.join(" · "))}</small></span></div>`;
+      }).join("");
+      if (!entries.length) result.textContent = t("sidebar.sshConfigEmpty");
+      submit.disabled = !entries.some(entry => !entry.blocked);
+    } catch (error) {
+      result.textContent = friendlyError(error);
+    } finally {
+      sources.forEach(button => button.disabled = false);
+    }
+  }
+  dialog.onclose = () => dialog.remove();
+  dialog.querySelectorAll<HTMLButtonElement>(".modal-head button, .dialog-actions .subtle").forEach(button => button.onclick = () => dialog.close());
+  sources[0].onclick = () => void preview(null);
+  sources[1].onclick = async () => {
+    const file = await dialogs.pickSshConfigPath();
+    if (typeof file === "string") await preview(file);
+  };
+  dialog.querySelector("form")!.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selections = [...list.querySelectorAll<HTMLInputElement>(".ssh-config-row > input:checked")].map(input => {
+      const row = input.parentElement!;
+      return {
+        entry: entries[Number(input.value)],
+        name: row.querySelector<HTMLInputElement>('input[type="text"]')!.value,
+        identity: row.querySelector("select")?.value ?? null,
+        forward_agent: row.querySelector<HTMLInputElement>('[name="agent"]')?.checked ?? false,
+      };
+    });
+    if (!selections.length) { result.textContent = t("sidebar.sshConfigSelectOne"); return; }
+    submit.disabled = true;
+    sources.forEach(button => button.disabled = true);
+    try {
+      await flushWorkbenchState();
+      const response = await api.importSshConfig(path, selections);
+      await loadWorkbenchState();
+      await loadConnections();
+      const skipped = response.skipped.map(item => item.alias + " · " + t(`import.${item.reason}`)).join("\n");
+      result.textContent = t("sidebar.sshConfigComplete", { count: response.imported, skipped });
+      result.classList.remove("form-error");
+      submit.type = "button";
+      submit.disabled = false;
+      submit.textContent = t("common.close");
+      submit.onclick = () => dialog.close();
+    } catch (error) {
+      result.textContent = friendlyError(error);
+      sources.forEach(button => button.disabled = false);
+      submit.disabled = false;
+    }
+  };
+  dialog.showModal();
+  void preview(null);
 }
 
 function getAllGroups(): string[] {
@@ -85,7 +191,7 @@ function renderWelcomeRecents(): void {
                 <strong>${meta.favorite ? "★ " : ""}${escapeHtml(profile.name)}</strong>
                 <small>${escapeHtml(profile.username)}@${escapeHtml(profile.host)}:${profile.port}</small>
               </span>
-              <span class="auth-chip">${profile.auth === "private_key" ? t("welcome.authKey") : t("welcome.authPwd")}</span>
+              <span class="auth-chip">${profile.auth === "keyboard_interactive" ? t("conn.authInteractive") : profile.auth === "private_key" ? t("welcome.authKey") : t("welcome.authPwd")}</span>
             </button>
           `;
         })
@@ -148,7 +254,7 @@ export function renderConnections(): void {
       const badge = liveStatus
         ? `<span class="connection-live-dot ${liveStatus}" title="${escapeHtml(t("sidebar.liveSession"))}"></span>`
         : "";
-      const authTag = profile.auth === "private_key" ? "KEY" : "PWD";
+      const authTag = profile.auth === "private_key" ? "KEY" : profile.auth === "keyboard_interactive" ? "KBI" : "PWD";
       const tagsHtml = [
         meta.group ? `<span class="conn-group-badge">${escapeHtml(meta.group)}</span>` : "",
         ...meta.tags.slice(0, 2).map(tag => `<span class="conn-tag-badge">${escapeHtml(tag)}</span>`),
@@ -187,30 +293,15 @@ async function startConnection(profile: Connection): Promise<void> {
   const card = document.querySelector<HTMLElement>(`[data-profile="${profile.id}"]`);
   card?.classList.add("connecting-card");
 
-  let fallbackError: string | null = null;
-  let needsConfirmation = false;
-
   try {
-    const timeout =
-      getConnectionMeta(profile.id).connect_timeout_secs ??
-      state.workbench.settings.connect_timeout_secs;
-    const id = await api.connectSaved(profile.id, timeout);
+    const id = await connectSsh(profile);
     createSession(id, profile);
     notify(t("sidebar.quickConnected"));
-    return;
   } catch (error) {
-    const message = friendlyError(error);
-    needsConfirmation = true;
-    if (!message.includes("首次连接") && isCredentialPromptError(profile.auth, error)) {
-      fallbackError = message;
-    }
+    if (getErrorCode(error) !== "connection_cancelled") notify(friendlyError(error), true);
   } finally {
     state.connecting = false;
     card?.classList.remove("connecting-card");
-  }
-
-  if (needsConfirmation) {
-    await startConnectionWithConfirmation(profile, fallbackError);
   }
 }
 
@@ -378,6 +469,7 @@ export function initConnections(): void {
     const path = await dialogs.pickExportPath();
     if (!path) return;
     try {
+      await flushWorkbenchState();
       const count = await api.exportConnections(path);
       notify(t("sidebar.exportSuccess", { count }));
     } catch (error) {
@@ -389,6 +481,7 @@ export function initConnections(): void {
     const path = await dialogs.pickImportPath();
     if (typeof path !== "string") return;
     try {
+      await flushWorkbenchState();
       const count = await api.importConnections(path);
       await loadWorkbenchState();
       await loadConnections();
@@ -397,6 +490,8 @@ export function initConnections(): void {
       notify(friendlyError(error), true);
     }
   });
+
+  $("#import-ssh-config").addEventListener("click", showSshConfigPreview);
 
   $("#welcome-recents").addEventListener("click", event => {
     const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-welcome-connect]");
@@ -427,6 +522,7 @@ export function initConnections(): void {
     const dupBtn = target.closest<HTMLButtonElement>("[data-dup]");
     if (dupBtn) {
       try {
+        await flushWorkbenchState();
         const copy = await api.duplicateConnection(dupBtn.dataset.dup!);
         await loadWorkbenchState();
         state.connections.set(copy.id, copy);
@@ -442,15 +538,22 @@ export function initConnections(): void {
     if (deleteButton) {
       const profile = state.connections.get(deleteButton.dataset.delete!);
       if (!profile) return;
-      if (!window.confirm(t("sidebar.delConfirm", { name: profile.name }))) return;
+      const dependents = [...state.connections.values()]
+        .filter(item => item.id !== profile.id && getConnectionMeta(item.id).jump_profile_ids.includes(profile.id))
+        .map(item => item.name);
+      const confirmMsg = dependents.length
+        ? t("sidebar.delConfirmJumpInUse", { name: profile.name, dependents: dependents.join("、") })
+        : t("sidebar.delConfirm", { name: profile.name });
+      if (!window.confirm(confirmMsg)) return;
       try {
+        await flushWorkbenchState();
         await api.deleteConnection(profile.id);
         state.connections.delete(profile.id);
         delete state.workbench.connection_meta[profile.id];
         renderConnections();
         notify(t("sidebar.delSuccess", { name: profile.name }));
       } catch (error) {
-        notify(String(error), true);
+        notify(friendlyError(error), true);
       }
       return;
     }

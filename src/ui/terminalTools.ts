@@ -6,6 +6,7 @@ import type { Session } from "../types.ts";
 import { $, formatBytes, notify } from "../utils.ts";
 import { looksLikePasswordPrompt } from "../utils/sensitive.ts";
 import { getDeduplicatedCommands, recordCommandHistory, updateHistoryOutcome } from "./history.ts";
+import { broadcastingCommands, initBroadcastInput, sendSessionInput } from "./broadcast.ts";
 
 interface SearchMatch {
   line: number;
@@ -31,15 +32,19 @@ export async function sendCommandToSession(
 
   const payload = execute ? `${command}\r` : command;
   try {
-    await api.terminalInput(session.id, payload);
+    if (execute && broadcastingCommands(session)) {
+      await sendSessionInput(session, payload, command);
+      return;
+    }
+    await sendSessionInput(session, payload);
     if (execute) {
-      const entry = recordCommandHistory(session, command, "sent", false);
+      const entry = recordCommandHistory(session, command, "sent");
       if (entry) session.lastHistoryEntryId = entry.id;
     } else {
       session.inputBuffer = command;
     }
   } catch (error) {
-    if (execute) recordCommandHistory(session, command, "failed", false);
+    if (execute) recordCommandHistory(session, command, "failed");
     notify(friendlyError(error), true);
   }
 }
@@ -122,7 +127,7 @@ function commitTrackedLine(session: Session): void {
 }
 
 export function trackTerminalInput(session: Session, data: string): void {
-  if (isAlternateScreenActive(session)) {
+  if (isAlternateScreenActive(session) || looksLikePasswordPrompt(session.recentOutputTail)) {
     session.inputBuffer = "";
     session.inputLineEdited = false;
     return;
@@ -334,6 +339,7 @@ export function closeTerminalSearch(): void {
 }
 
 export function initTerminalTools(): void {
+  initBroadcastInput();
   const searchInput = $<HTMLInputElement>("#terminal-search-input");
   const searchCase = $<HTMLInputElement>("#terminal-search-case");
 

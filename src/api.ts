@@ -1,13 +1,16 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n/index.ts";
 import type {
-  AuthKind,
+  AppErrorCode,
+  AppErrorPayload,
+  AuthChallenge,
   ConflictPolicy,
   Connection,
   ConnectionDraft,
+  ConnectionMeta,
   DockerComposeProject,
   DockerContainer,
   DockerImage,
@@ -15,7 +18,6 @@ import type {
   FileDiffEntry,
   ForwardRuleDraft,
   ForwardRuleInfo,
-  HostKey,
   ListeningPort,
   LocalEntry,
   LocalShellKind,
@@ -25,64 +27,172 @@ import type {
   Status,
   SystemMetrics,
   SystemdUnit,
+  SshConfigEntry,
+  SshConfigImportResult,
   TransferConflict,
   TransferDirection,
   TransferTask,
   WorkbenchState,
 } from "./types.ts";
 
-export function friendlyError(error: unknown): string {
-  const message = String(error);
-  if (message.includes("No matching entry found") || message.includes("尚未保存登录密码")) {
-    return "此连接尚未保存登录密码，请输入密码后继续";
-  }
-  if (message.includes("此私钥已加密") || message.includes("The key is encrypted")) {
-    return "此私钥已加密，请输入私钥口令后继续";
-  }
-  if (message.includes("私钥口令不正确")) {
-    return "私钥口令不正确，请重新输入";
-  }
-  if (message.includes("认证失败") || message.includes("Authentication")) {
-    return "用户名或密码不正确，请重新输入";
-  }
-  return message;
+const APP_ERROR_CODES = new Set<AppErrorCode>([
+  "validation",
+  "storage",
+  "credential",
+  "password_required",
+  "passphrase_required",
+  "passphrase_invalid",
+  "authentication_failed",
+  "host_key_unknown",
+  "connection_cancelled",
+  "challenge_expired",
+  "invalid_route",
+  "default_ssh_config_missing",
+  "interactive_failed",
+  "agent_unavailable",
+  "agent_rejected",
+  "host_key_confirmation",
+  "ssh",
+  "sftp",
+  "session_not_found",
+  "io",
+]);
+
+function isAppErrorCode(value: unknown): value is AppErrorCode {
+  return typeof value === "string" && APP_ERROR_CODES.has(value as AppErrorCode);
 }
 
-export function isCredentialPromptError(auth: AuthKind, error: unknown): boolean {
-  const message = friendlyError(error);
-  if (auth === "private_key") {
-    return message.includes("私钥") && message.includes("口令");
+export function parseAppError(error: unknown): AppErrorPayload | null {
+  if (error && typeof error === "object" && "code" in error) {
+    const record = error as Record<string, unknown>;
+    if (isAppErrorCode(record.code)) {
+      return {
+        code: record.code,
+        message: typeof record.message === "string" ? record.message : undefined,
+        detail: typeof record.detail === "string" ? record.detail : undefined,
+      };
+    }
   }
-  return message.includes("密码");
+  if (typeof error === "string" && error.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(error);
+      if (parsed && typeof parsed === "object" && "code" in parsed) {
+        return parseAppError(parsed);
+      }
+    } catch {
+      // Not JSON; fall through to raw string handling
+    }
+  }
+  return null;
+}
+
+export function getErrorCode(error: unknown): AppErrorCode | null {
+  return parseAppError(error)?.code ?? null;
+}
+
+export function friendlyError(error: unknown): string {
+  const parsed = parseAppError(error);
+  if (parsed) {
+    const detail = parsed.detail ?? parsed.message ?? "";
+    switch (parsed.code) {
+      case "password_required":
+        return t("err.passwordRequired");
+      case "passphrase_required":
+        return t("err.passphraseRequired");
+      case "passphrase_invalid":
+        return t("err.passphraseInvalid");
+      case "authentication_failed":
+        return t("err.authFailed");
+      case "host_key_unknown":
+        return t("err.hostKeyUnknown");
+      case "connection_cancelled":
+        return t("err.connectionCancelled");
+      case "challenge_expired":
+        return t("err.challengeExpired");
+      case "invalid_route":
+        return t("err.invalidRoute");
+      case "default_ssh_config_missing":
+        return t("err.defaultSshConfigMissing");
+      case "interactive_failed":
+        return t("err.interactiveFailed");
+      case "agent_unavailable":
+        return t("err.agentUnavailable");
+      case "agent_rejected":
+        return t("err.agentRejected");
+      case "session_not_found":
+        return t("err.sessionNotFound");
+      case "storage":
+        return parsed.detail ? t("err.storage", { detail: parsed.detail }) : detail;
+      case "credential":
+        return parsed.detail ? t("err.credential", { detail: parsed.detail }) : detail;
+      case "ssh":
+        return parsed.detail ? t("err.ssh", { detail: parsed.detail }) : detail;
+      case "sftp":
+        return parsed.detail ? t("err.sftp", { detail: parsed.detail }) : detail;
+      case "io":
+        return parsed.detail ? t("err.io", { detail: parsed.detail }) : detail;
+      case "validation":
+        return detail;
+      case "host_key_confirmation":
+        return t("host.changedTitle");
+    }
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
 }
 
 export const api = {
   listConnections: () => invoke<Connection[]>("list_connections"),
-  saveConnection: (draft: ConnectionDraft, password: string | null) =>
-    invoke<Connection>("save_connection", { draft, password }),
-  updateConnection: (id: string, draft: ConnectionDraft, password: string | null) =>
-    invoke<Connection>("update_connection", { id, draft, password }),
+  saveConnection: (
+    draft: ConnectionDraft,
+    password: string | null,
+    meta?: ConnectionMeta,
+    proxyPassword?: string | null,
+  ) =>
+    invoke<Connection>("save_connection", {
+      draft,
+      password,
+      meta: meta ?? null,
+      proxyPassword: proxyPassword ?? null,
+    }),
+  updateConnection: (
+    id: string,
+    draft: ConnectionDraft,
+    password: string | null,
+    meta?: ConnectionMeta,
+    proxyPassword?: string | null,
+  ) =>
+    invoke<Connection>("update_connection", {
+      id,
+      draft,
+      password,
+      meta: meta ?? null,
+      proxyPassword: proxyPassword ?? null,
+    }),
   duplicateConnection: (id: string) =>
     invoke<Connection>("duplicate_connection", { id }),
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
   exportConnections: (path: string) => invoke<number>("export_connections", { path }),
   importConnections: (path: string) => invoke<number>("import_connections", { path }),
+  previewSshConfig: (path?: string | null) =>
+    invoke<SshConfigEntry[]>("preview_ssh_config", { path: path ?? null }),
+  importSshConfig: (path: string | null, selections: Array<{
+    entry: SshConfigEntry; name: string; identity: string | null; forward_agent: boolean;
+  }>) => invoke<SshConfigImportResult>("import_ssh_config", { path, selections }),
+  saveProxyPassword: (profileId: string, password: string | null) =>
+    invoke<void>("save_proxy_password", { profileId, password }),
   loadWorkbenchState: () => invoke<WorkbenchState>("load_workbench_state"),
   saveWorkbenchState: (workbenchState: WorkbenchState) =>
     invoke<void>("save_workbench_state", { workbenchState }),
   saveTextLog: (path: string, content: string) =>
     invoke<number>("save_text_log", { path, content }),
-  discoverHostKey: (profileId: string) =>
-    invoke<HostKey>("discover_host_key", { profileId }),
-  connect: (params: {
-    profileId: string;
-    hostKey: string;
-    remember: boolean;
-    password: string | null;
-    savePassword: boolean;
-  }) => invoke<string>("connect", params),
-  connectSaved: (profileId: string, timeoutSecs?: number | null) =>
-    invoke<string>("connect_saved", { profileId, timeoutSecs: timeoutSecs ?? null }),
+  connectSaved: (profileId: string, timeoutSecs: number, attemptId: string, onPrompt: (message: AuthChallenge) => void) =>
+    invoke<string>("connect_saved", { profileId, timeoutSecs, attemptId, challenges: new Channel(onPrompt) }),
+  answerAuthChallenge: (attemptId: string, challengeId: string, responses: string[], remember: boolean) =>
+    invoke<void>("answer_auth_challenge", { attemptId, challengeId, reply: { responses, remember } }),
+  cancelConnection: (attemptId: string) => invoke<void>("cancel_connection", { attemptId }),
   isElevated: () => invoke<boolean>("is_elevated"),
   elevationStatus: () => invoke<ElevationStatus>("elevation_status"),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
@@ -300,6 +410,12 @@ export const dialogs = {
       multiple: false,
       title: t("dialog.pickImport"),
       filters: [{ name: t("dialog.filterJson"), extensions: ["json"] }],
+    }),
+  pickSshConfigPath: () =>
+    open({
+      multiple: false,
+      title: t("dialog.pickSshConfig"),
+      filters: [{ name: "SSH config", extensions: ["*"] }],
     }),
   pickLogSavePath: (defaultName: string) =>
     save({

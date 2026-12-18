@@ -238,9 +238,10 @@ mod platform {
         io::{self, Read, Write},
         os::windows::{
             ffi::OsStrExt,
-            io::{FromRawHandle, RawHandle},
+            io::{AsRawHandle, FromRawHandle, RawHandle},
             process::CommandExt,
         },
+        path::{Path, PathBuf},
         ptr,
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -250,13 +251,19 @@ mod platform {
     };
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, GetLastError, ERROR_CANCELLED, ERROR_PIPE_CONNECTED, HANDLE,
-            INVALID_HANDLE_VALUE,
+            CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_CANCELLED,
+            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_OWNER, ERROR_PIPE_CONNECTED,
+            ERROR_PRIVILEGE_NOT_HELD, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
         },
         Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                SDDL_REVISION_1,
+            },
             DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenElevation,
-            TokenElevationType, TokenElevationTypeDefault, TokenPrimary, TOKEN_DUPLICATE,
-            TOKEN_ELEVATION, TOKEN_QUERY,
+            TokenElevationType, TokenElevationTypeDefault, TokenPrimary, TokenUser,
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+            TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING,
@@ -267,37 +274,27 @@ mod platform {
                 HPCON,
             },
             Pipes::{
-                CreateNamedPipeW, CreatePipe, PeekNamedPipe, PIPE_READMODE_BYTE,
+                CreateNamedPipeW, CreatePipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+                GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
             },
             Threading::{
                 CreateProcessW, CreateProcessWithTokenW, DeleteProcThreadAttributeList,
-                GetCurrentProcess, InitializeProcThreadAttributeList, OpenProcess,
-                OpenProcessToken, TerminateProcess, UpdateProcThreadAttribute,
-                EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-                PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-                STARTUPINFOW,
+                GetCurrentProcess, GetProcessId, InitializeProcThreadAttributeList, OpenProcess,
+                OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+                UpdateProcThreadAttribute, EXTENDED_STARTUPINFO_PRESENT,
+                LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
             },
         },
+        UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
     };
 
     #[link(name = "user32", kind = "raw-dylib")]
     extern "system" {
         fn GetShellWindow() -> HANDLE;
         fn GetWindowThreadProcessId(hwnd: HANDLE, lpdw_process_id: *mut u32) -> u32;
-    }
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut c_void,
-            lp_operation: *const u16,
-            lp_file: *const u16,
-            lp_parameters: *const u16,
-            lp_directory: *const u16,
-            n_show_cmd: i32,
-        ) -> isize;
     }
 
     #[link(name = "kernel32")]
@@ -488,33 +485,39 @@ mod platform {
         params: Option<&std::ffi::OsStr>,
         cwd: Option<&std::ffi::OsStr>,
         show_cmd: i32,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<u32>, AppError> {
         let verb_w = to_wide("runas");
         let file_w = to_wide(exe);
         let params_w = params.map(to_wide);
         let cwd_w = cwd.map(to_wide);
 
-        let result = unsafe {
-            ShellExecuteW(
-                ptr::null_mut(),
-                verb_w.as_ptr(),
-                file_w.as_ptr(),
-                params_w.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-                cwd_w.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
-                show_cmd,
-            )
-        };
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb_w.as_ptr();
+        info.lpFile = file_w.as_ptr();
+        info.lpParameters = params_w.as_ref().map_or(ptr::null(), |p| p.as_ptr());
+        info.lpDirectory = cwd_w.as_ref().map_or(ptr::null(), |d| d.as_ptr());
+        info.nShow = show_cmd;
 
-        if result > 32 {
-            return Ok(());
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok != 0 {
+            let pid = if !info.hProcess.is_null() && info.hProcess != INVALID_HANDLE_VALUE {
+                let proc_guard = RawHandleGuard(info.hProcess);
+                let pid = unsafe { GetProcessId(proc_guard.0) };
+                (pid != 0).then_some(pid)
+            } else {
+                None
+            };
+            return Ok(pid);
         }
 
         let code = unsafe { GetLastError() };
-        if result == 5 || code == ERROR_CANCELLED {
+        if code == ERROR_CANCELLED || code == ERROR_ACCESS_DENIED {
             return Err(AppError::Validation("已取消管理员授权，或权限请求被拒绝".into()));
         }
         Err(AppError::Io(format!(
-            "以管理员权限启动失败（ShellExecute 错误码 {result} / 系统错误 {code}）"
+            "以管理员权限启动失败（系统错误 {code}）"
         )))
     }
 
@@ -525,12 +528,13 @@ mod platform {
         let exe = std::env::current_exe()
             .map_err(|err| AppError::Io(format!("无法获取当前程序路径：{err}")))?;
         let cwd = std::env::current_dir().ok();
-        shell_execute_runas(
+        let _ = shell_execute_runas(
             exe.as_os_str(),
             None,
             cwd.as_deref().map(std::path::Path::as_os_str),
             SW_SHOWNORMAL,
-        )
+        )?;
+        Ok(())
     }
 
     pub fn resolve_shell_spec(kind: LocalShellKind) -> (&'static str, &'static str) {
@@ -632,27 +636,249 @@ mod platform {
         }
     }
 
-    fn create_single_pipe(name: &str, access: u32) -> Result<RawHandleGuard, AppError> {
-        let wide = to_wide(name);
+    struct LocalMemGuard(HLOCAL);
+
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+                self.0 = ptr::null_mut();
+            }
+        }
+    }
+
+    pub(super) fn current_user_sid_string() -> Result<String, AppError> {
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(AppError::Io(format!(
+                    "无法读取当前进程用户令牌：{}",
+                    io::Error::last_os_error()
+                )));
+            }
+            let _token_guard = RawHandleGuard(token);
+
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+            if needed == 0 {
+                return Err(AppError::Io("无法获取当前用户 SID 长度".into()));
+            }
+
+            // TOKEN_USER starts with a pointer, so its backing buffer needs pointer alignment.
+            let mut buf = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ) == 0
+            {
+                return Err(AppError::Io(format!(
+                    "无法读取当前用户 SID：{}",
+                    io::Error::last_os_error()
+                )));
+            }
+
+            let token_user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+            let mut sid_ptr: *mut u16 = ptr::null_mut();
+            if ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr) == 0 || sid_ptr.is_null() {
+                return Err(AppError::Io(format!(
+                    "无法格式化当前用户 SID：{}",
+                    io::Error::last_os_error()
+                )));
+            }
+            let _sid_guard = LocalMemGuard(sid_ptr.cast());
+
+            let mut len = 0usize;
+            while *sid_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(sid_ptr, len);
+            Ok(String::from_utf16_lossy(slice))
+        }
+    }
+
+    fn build_pipe_security_descriptor(with_mandatory_label: bool) -> Result<LocalMemGuard, AppError> {
+        let user_sid = current_user_sid_string()?;
+        // Protected DACL: restrict pipe access strictly to SYSTEM, Built-in Administrators
+        // (for elevated UAC bridge child), and the current user SID. Add Medium integrity
+        // No-Write-Up SACL so Low-integrity / sandboxed processes cannot write to the pipe.
+        let sddl = if with_mandatory_label {
+            format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user_sid})S:(ML;;NW;;;ME)")
+        } else {
+            format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user_sid})")
+        };
+        let sddl_w = to_wide(&sddl);
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 || sd.is_null() {
+            return Err(AppError::Io(format!(
+                "构建管理员终端管道安全描述符失败：{}",
+                io::Error::last_os_error()
+            )));
+        }
+        Ok(LocalMemGuard(sd))
+    }
+
+    fn create_named_pipe_with_sd(
+        wide_name: &[u16],
+        access: u32,
+        sd: &LocalMemGuard,
+    ) -> Result<RawHandleGuard, u32> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: 0,
+        };
         let handle = unsafe {
             CreateNamedPipeW(
-                wide.as_ptr(),
+                wide_name.as_ptr(),
                 access | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 65536,
                 65536,
                 0,
-                ptr::null(),
+                &sa,
             )
         };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-            return Err(AppError::Io(format!(
-                "创建管理员终端通信管道失败：{}",
-                io::Error::last_os_error()
-            )));
+            Err(unsafe { GetLastError() })
+        } else {
+            Ok(RawHandleGuard(handle))
         }
-        Ok(RawHandleGuard(handle))
+    }
+
+    fn create_single_pipe(name: &str, access: u32) -> Result<RawHandleGuard, AppError> {
+        let wide = to_wide(name);
+        let sd_with_ml = build_pipe_security_descriptor(true)?;
+        match create_named_pipe_with_sd(&wide, access, &sd_with_ml) {
+            Ok(guard) => Ok(guard),
+            Err(code) if code == ERROR_PRIVILEGE_NOT_HELD || code == ERROR_INVALID_OWNER => {
+                let sd_dacl_only = build_pipe_security_descriptor(false)?;
+                create_named_pipe_with_sd(&wide, access, &sd_dacl_only).map_err(|err_code| {
+                    AppError::Io(format!(
+                        "创建管理员终端通信管道失败：{}",
+                        io::Error::from_raw_os_error(err_code as i32)
+                    ))
+                })
+            }
+            Err(code) => Err(AppError::Io(format!(
+                "创建管理员终端通信管道失败：{}",
+                io::Error::from_raw_os_error(code as i32)
+            ))),
+        }
+    }
+
+    fn normalize_windows_path(path: &Path) -> String {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let raw = resolved.to_string_lossy();
+        raw.strip_prefix(r"\\?\")
+            .unwrap_or(&raw)
+            .to_ascii_lowercase()
+    }
+
+    fn process_image_path(pid: u32) -> Result<PathBuf, u32> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return Err(GetLastError());
+            }
+            let _proc_guard = RawHandleGuard(handle);
+
+            let mut capacity = 1024usize;
+            loop {
+                let mut buf = vec![0u16; capacity];
+                let mut len = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+                if ok != 0 {
+                    buf.truncate(len as usize);
+                    return Ok(PathBuf::from(String::from_utf16_lossy(&buf)));
+                }
+                let err = GetLastError();
+                if err == ERROR_INSUFFICIENT_BUFFER && capacity < 32768 {
+                    capacity *= 2;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    fn verify_peer_executable(peer_pid: u32, allow_access_denied: bool) -> Result<(), AppError> {
+        let current_exe = std::env::current_exe()
+            .map_err(|err| AppError::Io(format!("无法获取当前程序路径：{err}")))?;
+        match process_image_path(peer_pid) {
+            Ok(peer_exe) => {
+                if normalize_windows_path(&peer_exe) != normalize_windows_path(&current_exe) {
+                    return Err(AppError::Validation(
+                        "拒绝未授权进程连接到管理员终端桥接管道".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Err(code) if allow_access_denied && code == ERROR_ACCESS_DENIED => Ok(()),
+            Err(code) => Err(AppError::Validation(format!(
+                "无法校验管理员终端桥接对端进程身份（系统错误 {code}）"
+            ))),
+        }
+    }
+
+    pub(super) fn verify_pipe_client_pid(
+        pipe_handle: HANDLE,
+        expected_pid: Option<u32>,
+    ) -> Result<u32, AppError> {
+        let mut client_pid = 0u32;
+        let ok = unsafe { GetNamedPipeClientProcessId(pipe_handle, &mut client_pid) };
+        if ok == 0 || client_pid == 0 {
+            return Err(AppError::Validation(
+                "无法识别管理员终端管道客户端进程".into(),
+            ));
+        }
+        if let Some(expected) = expected_pid {
+            if client_pid != expected {
+                return Err(AppError::Validation(format!(
+                    "管理员终端管道客户端 PID 校验失败（预期 {expected}，实际 {client_pid}）"
+                )));
+            }
+        }
+        // When `expected_pid` already matches the exact PID returned by `ShellExecuteExW`,
+        // an over-the-shoulder UAC admin process may return ERROR_ACCESS_DENIED to
+        // OpenProcess from a standard user token; otherwise require exact image match.
+        verify_peer_executable(client_pid, expected_pid.is_some())?;
+        Ok(client_pid)
+    }
+
+    pub(super) fn verify_pipe_server_pid(
+        pipe_handle: HANDLE,
+        expected_pid: Option<u32>,
+    ) -> Result<u32, AppError> {
+        let mut server_pid = 0u32;
+        let ok = unsafe { GetNamedPipeServerProcessId(pipe_handle, &mut server_pid) };
+        if ok == 0 || server_pid == 0 {
+            return Err(AppError::Validation(
+                "无法识别管理员终端管道服务端进程".into(),
+            ));
+        }
+        if let Some(expected) = expected_pid {
+            if server_pid != expected {
+                return Err(AppError::Validation(format!(
+                    "管理员终端管道服务端 PID 校验失败（预期 {expected}，实际 {server_pid}）"
+                )));
+            }
+        }
+        verify_peer_executable(server_pid, false)?;
+        Ok(server_pid)
     }
 
     fn connect_pipe_with_timeout(
@@ -660,34 +886,33 @@ mod platform {
         name: &str,
         wake_access: u32,
         timeout: Duration,
-    ) -> Result<File, AppError> {
-        let handle_val = guard.0 as usize;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_worker = cancelled.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        expected_client_pid: Option<u32>,
+    ) -> Result<(File, u32), AppError> {
+        let (tx, rx) = std::sync::mpsc::channel();
 
         std::thread::spawn(move || {
-            let ok = unsafe { ConnectNamedPipe(handle_val as HANDLE, ptr::null_mut()) };
-            if cancelled_worker.load(Ordering::Acquire) {
-                return;
-            }
-            if ok != 0 {
-                let _ = tx.send(Ok(()));
-                return;
-            }
+            // The worker owns the handle through the blocking call, even on timeout.
+            let ok = unsafe { ConnectNamedPipe(guard.0, ptr::null_mut()) };
             let code = unsafe { GetLastError() };
-            if code == ERROR_PIPE_CONNECTED {
-                let _ = tx.send(Ok(()));
+            if ok != 0 || code == ERROR_PIPE_CONNECTED {
+                let _ = tx.send(Ok(guard));
             } else {
                 let _ = tx.send(Err(format!("管道连接失败（系统错误 {code}）")));
             }
         });
 
         match rx.recv_timeout(timeout) {
-            Ok(Ok(())) => Ok(guard.into_file()),
+            Ok(Ok(guard)) => match verify_pipe_client_pid(guard.0, expected_client_pid) {
+                Ok(client_pid) => Ok((guard.into_file(), client_pid)),
+                Err(err) => {
+                    unsafe {
+                        let _ = DisconnectNamedPipe(guard.0);
+                    }
+                    Err(err)
+                }
+            },
             Ok(Err(msg)) => Err(AppError::Io(msg)),
             Err(_) => {
-                cancelled.store(true, Ordering::Release);
                 let wide = to_wide(name);
                 let dummy = unsafe {
                     CreateFileW(
@@ -1155,24 +1380,26 @@ mod platform {
         let params = format!("{BRIDGE_ARG} {bridge_id} {}", shell_kind_slug(kind));
         let cwd = std::env::var_os("USERPROFILE");
 
-        shell_execute_runas(
+        let expected_pid = shell_execute_runas(
             exe.as_os_str(),
             Some(std::ffi::OsStr::new(&params)),
             cwd.as_deref(),
             SW_HIDE,
         )?;
 
-        let out_file = connect_pipe_with_timeout(
+        let (out_file, peer_pid) = connect_pipe_with_timeout(
             out_guard,
             &out_name,
             GENERIC_WRITE_ACCESS,
             Duration::from_secs(12),
+            expected_pid,
         )?;
-        let in_file = connect_pipe_with_timeout(
+        let (in_file, _in_pid) = connect_pipe_with_timeout(
             in_guard,
             &in_name,
             GENERIC_READ_ACCESS,
             Duration::from_secs(6),
+            Some(peer_pid),
         )?;
 
         spawn_bridge_reader(id, out_file, events.clone());
@@ -1216,7 +1443,9 @@ mod platform {
     pub fn run_pty_bridge_worker(bridge_id: &str, kind: LocalShellKind) -> Result<(), AppError> {
         let (out_name, in_name) = pipe_paths(bridge_id);
         let out_file = open_pipe_client(&out_name, GENERIC_WRITE_ACCESS, Duration::from_secs(5))?;
+        let server_pid = verify_pipe_server_pid(out_file.as_raw_handle() as HANDLE, None)?;
         let mut in_file = open_pipe_client(&in_name, GENERIC_READ_ACCESS, Duration::from_secs(5))?;
+        let _ = verify_pipe_server_pid(in_file.as_raw_handle() as HANDLE, Some(server_pid))?;
 
         let out_writer = Arc::new(Mutex::new(out_file));
         let out_writer_data = out_writer.clone();
@@ -1564,12 +1793,25 @@ mod platform {
             let _ = run_pty_bridge_worker(&worker_id, LocalShellKind::Cmd);
         });
 
-        let out_file =
-            connect_pipe_with_timeout(out_guard, &out_name, GENERIC_WRITE_ACCESS, Duration::from_secs(5))
-                .expect("connect out");
-        let in_file =
-            connect_pipe_with_timeout(in_guard, &in_name, GENERIC_READ_ACCESS, Duration::from_secs(5))
-                .expect("connect in");
+        let current_pid = std::process::id();
+        let (out_file, peer_pid) = connect_pipe_with_timeout(
+            out_guard,
+            &out_name,
+            GENERIC_WRITE_ACCESS,
+            Duration::from_secs(5),
+            Some(current_pid),
+        )
+        .expect("connect out");
+        let (in_file, in_pid) = connect_pipe_with_timeout(
+            in_guard,
+            &in_name,
+            GENERIC_READ_ACCESS,
+            Duration::from_secs(5),
+            Some(peer_pid),
+        )
+        .expect("connect in");
+        assert_eq!(peer_pid, current_pid);
+        assert_eq!(in_pid, current_pid);
 
         let (events, mut rx) = broadcast::channel(256);
         let session_id = "test-bridge".to_owned();
@@ -1605,6 +1847,36 @@ mod platform {
         session.close();
         let _ = worker.join();
         collected
+    }
+
+    #[cfg(test)]
+    pub fn test_pipe_security_and_pid_rejection() {
+        let sid = current_user_sid_string().expect("current user SID");
+        assert!(sid.starts_with("S-1-"), "expected Windows SID, got {sid}");
+
+        let bridge_id = Uuid::new_v4().simple().to_string();
+        let (pipe_name, _) = pipe_paths(&bridge_id);
+        let guard = create_single_pipe(&pipe_name, PIPE_ACCESS_INBOUND).expect("hardened pipe");
+
+        let file = open_pipe_client(&pipe_name, GENERIC_WRITE_ACCESS, Duration::from_secs(3))
+            .expect("client connect");
+        let handle = file.as_raw_handle() as HANDLE;
+        let server_pid =
+            verify_pipe_server_pid(handle, Some(std::process::id())).expect("matching server pid");
+        assert_eq!(server_pid, std::process::id());
+        let wrong_pid = std::process::id().wrapping_add(1);
+        assert!(verify_pipe_server_pid(handle, Some(wrong_pid)).is_err());
+        let rejected = connect_pipe_with_timeout(
+            guard,
+            &pipe_name,
+            GENERIC_WRITE_ACCESS,
+            Duration::from_secs(3),
+            Some(wrong_pid),
+        );
+        assert!(
+            matches!(rejected, Err(AppError::Validation(_))),
+            "mismatched client pid must be rejected by pipe server"
+        );
     }
 }
 
@@ -1763,6 +2035,11 @@ mod tests {
             out.contains("BRIDGE_OK"),
             "Named-pipe ConPTY bridge should capture echoed output, got: {out:?}"
         );
+    }
+
+    #[test]
+    fn pipe_bridge_dacl_and_peer_pid_verification_work() {
+        platform::test_pipe_security_and_pid_rejection();
     }
 
     #[test]

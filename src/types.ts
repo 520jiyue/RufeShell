@@ -1,7 +1,35 @@
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 
-export type AuthKind = "password" | "private_key";
+export type AuthKind = "password" | "private_key" | "keyboard_interactive";
+
+export type AppErrorCode =
+  | "validation"
+  | "storage"
+  | "credential"
+  | "password_required"
+  | "passphrase_required"
+  | "passphrase_invalid"
+  | "authentication_failed"
+  | "host_key_unknown"
+  | "connection_cancelled"
+  | "challenge_expired"
+  | "invalid_route"
+  | "default_ssh_config_missing"
+  | "interactive_failed"
+  | "agent_unavailable"
+  | "agent_rejected"
+  | "host_key_confirmation"
+  | "ssh"
+  | "sftp"
+  | "session_not_found"
+  | "io";
+
+export interface AppErrorPayload {
+  code: AppErrorCode;
+  message?: string;
+  detail?: string;
+}
 
 export interface Connection {
   id: string;
@@ -30,6 +58,38 @@ export interface ConnectionMeta {
   sort_order: number;
   connect_timeout_secs: number | null;
   auto_reconnect: boolean | null;
+  jump_profile_ids: string[];
+  host_key_alias: string | null;
+  agent_forward: boolean;
+  proxy: ProxyConfig | null;
+}
+
+export type ProxyKind = "http" | "socks5";
+
+export interface ProxyConfig {
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username: string;
+}
+
+export interface SshConfigImportResult {
+  imported: number;
+  skipped: { alias: string; reason: "invalid" | "duplicate" | "conflict" | "identity" }[];
+}
+
+export interface SshConfigEntry {
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  auth: AuthKind;
+  identity_files: string[];
+  jumps: string[];
+  forward_agent: boolean;
+  host_key_alias: string | null;
+  warnings: string[];
+  blocked: boolean;
 }
 
 export type ConnectionSortMode = "favorite" | "name" | "group" | "recent";
@@ -186,6 +246,7 @@ export type ConflictPolicy = "ask" | "overwrite" | "skip" | "rename" | "resume";
 
 export interface TransferTask {
   id: string;
+  revision: number;
   session_id: string;
   direction: TransferDirection;
   local_path: string;
@@ -208,6 +269,7 @@ export interface TransferConflict {
   file_name: string;
   source_size: number;
   target_size: number;
+  target_exists: boolean;
   source_modified_at: number | null;
   target_modified_at: number | null;
   part_bytes: number;
@@ -375,7 +437,9 @@ export interface Session {
   refreshingMetrics: boolean;
   manualClose: boolean;
   reconnectAttempts: number;
+  reconnectGeneration: number;
   reconnectTimer?: number;
+  reconnectController?: AbortController;
   inputBuffer: string;
   inputLineEdited?: boolean;
   recentOutputTail: string;
@@ -391,11 +455,17 @@ export interface HostKey {
   previous_fingerprint: string | null;
 }
 
-export interface DiscoveredHost {
+export type AuthChallenge = {
+  challenge_id: string;
+  hop: number;
+  total: number;
   profile: Connection;
-  key: HostKey;
-  known: boolean;
-}
+  host_key_alias: string | null;
+} & (
+  | { kind: "host_key"; key: HostKey }
+  | { kind: "credential"; reason: AppErrorCode }
+  | { kind: "interactive"; name: string; instructions: string; prompts: Array<{ prompt: string; echo: boolean }> }
+);
 
 export interface NetworkSample {
   received: number;
