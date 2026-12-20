@@ -362,21 +362,26 @@ fn update_connection(
     let mut wrote_proxy_cred = false;
     let mut prev_proxy_secret: Option<String> = None;
     if let Some(next_meta) = &meta {
-        let has_proxy_user = next_meta
-            .proxy
-            .as_ref()
-            .is_some_and(|p| !p.username.is_empty());
+        let prev_proxy = prev_meta.as_ref().and_then(|m| m.proxy.as_ref());
+        let next_proxy = next_meta.proxy.as_ref();
+        let has_proxy_user = next_proxy.is_some_and(|p| !p.username.is_empty());
+        let proxy_endpoint_changed = prev_proxy.is_some_and(|prev| {
+            next_proxy.is_some_and(|next| {
+                prev.kind != next.kind
+                    || prev.host != next.host
+                    || prev.port != next.port
+                    || prev.username != next.username
+            })
+        });
         if has_proxy_user {
             if let Some(secret) = &proxy_secret {
                 prev_proxy_secret = credentials::get(&proxy_cred_id).ok();
                 credentials::save(&proxy_cred_id, secret)?;
                 wrote_proxy_cred = true;
+            } else if proxy_endpoint_changed {
+                clear_proxy_cred = true;
             }
-        } else if prev_meta
-            .as_ref()
-            .and_then(|m| m.proxy.as_ref())
-            .is_some_and(|p| !p.username.is_empty())
-        {
+        } else if prev_proxy.is_some_and(|p| !p.username.is_empty()) {
             clear_proxy_cred = true;
         }
     }

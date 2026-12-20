@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Octokit } from '@octokit/rest';
+import { buildReleaseBody } from './release-notes.mjs';
 
 const octokit = new Octokit({ auth: process.env.GITHUB_TOKEN });
 const [owner, repo] = (process.env.GITHUB_REPOSITORY ?? '520jiyue/RufeShell').split('/');
@@ -10,8 +11,23 @@ if (!tag) throw new Error('RELEASE_TAG is required');
 
 const version = tag.replace(/^v/, '');
 const release = (await octokit.rest.repos.getReleaseByTag({ owner, repo, tag })).data;
+const releases = (await octokit.rest.repos.listReleases({ owner, repo, per_page: 20 })).data;
+const previousRelease = releases.find(item => item.tag_name !== tag && !item.draft && !item.prerelease);
+const releaseBody = buildReleaseBody({
+  version,
+  repository: `${owner}/${repo}`,
+  previousTag: previousRelease?.tag_name ?? '',
+});
+if (release.body !== releaseBody) {
+  await octokit.rest.repos.updateRelease({
+    owner,
+    repo,
+    release_id: release.id,
+    body: releaseBody,
+  });
+}
 const assets = (await octokit.rest.repos.listReleaseAssets({ owner, repo, release_id: release.id, per_page: 100 })).data;
-const manifest = { version, notes: release.body, pub_date: new Date().toISOString(), platforms: {} };
+const manifest = { version, notes: releaseBody, pub_date: new Date().toISOString(), platforms: {} };
 const expectedAssets = new Set([
   `RufeShell_v${version}_windows_x64-setup.exe`,
   `RufeShell_v${version}_windows_x64-portable.zip`,

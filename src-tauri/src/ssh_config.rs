@@ -147,6 +147,7 @@ impl Config {
         let mut keys = Vec::new();
         let mut warnings = Vec::new();
         let mut blocked = false;
+        let mut proxy_jump_raw: Option<String> = None;
         for line in &self.lines {
             let (key, args) = match line {
                 Line::IncludeStart => {
@@ -197,7 +198,7 @@ impl Config {
                         blocked = true;
                         warnings.push("ProxyCommand".into());
                     } else {
-                        values.insert("proxyjump", value);
+                        proxy_jump_raw = Some(args.join(" "));
                     }
                 }
                 "challengeresponseauthentication" => {
@@ -286,14 +287,24 @@ impl Config {
                 expand_home(&path).to_string_lossy().into_owned()
             })
             .collect();
-        let jumps = values
-            .get("proxyjump")
-            .map(|s| s.split(',').map(str::to_owned).collect())
+        let jumps = proxy_jump_raw
+            .map(|s| s.split(',').map(|item| item.trim().to_owned()).collect())
             .unwrap_or_default();
         let forward_agent = values
             .get("forwardagent")
             .is_some_and(|v| !v.eq_ignore_ascii_case("no"));
-        let host_key_alias = values.get("hostkeyalias").map(|v| v.to_string());
+        let host_key_alias = values
+            .get("hostkeyalias")
+            .filter(|v| !v.eq_ignore_ascii_case("none"))
+            .map(|v| v.to_string());
+        if host_key_alias.as_deref().is_some_and(|v| {
+            v.is_empty()
+                || v.starts_with('#')
+                || v.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        }) {
+            warnings.push("HostKeyAlias".into());
+            blocked = true;
+        }
         warnings.sort();
         warnings.dedup();
         Ok(SshConfigEntry {

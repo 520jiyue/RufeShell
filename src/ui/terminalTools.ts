@@ -38,13 +38,13 @@ export async function sendCommandToSession(
     }
     await sendSessionInput(session, payload);
     if (execute) {
-      const entry = recordCommandHistory(session, command, "sent");
+      const entry = recordCommandHistory(session, command, "sent", false);
       if (entry) session.lastHistoryEntryId = entry.id;
     } else {
       session.inputBuffer = command;
     }
   } catch (error) {
-    if (execute) recordCommandHistory(session, command, "failed");
+    if (execute) recordCommandHistory(session, command, "failed", false);
     notify(friendlyError(error), true);
   }
 }

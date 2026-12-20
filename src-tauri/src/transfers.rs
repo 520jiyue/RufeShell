@@ -345,6 +345,15 @@ impl TransferManager {
                         if name == "." || name == ".." {
                             continue;
                         }
+                        let mut components = Path::new(&name).components();
+                        let safe_name = !name.contains('/')
+                            && !name.contains('\\')
+                            && !name.contains('\0')
+                            && matches!(components.next(), Some(std::path::Component::Normal(_)))
+                            && components.next().is_none();
+                        if !safe_name {
+                            return Err(AppError::Validation(format!("不安全的远端文件名：{name}")));
+                        }
                         let child_remote = entry.path();
                         let child_local = curr_local.join(&name);
                         if entry.file_type().is_dir() {

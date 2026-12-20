@@ -98,6 +98,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Generate release notes from CHANGELOG
+        id: notes
+        run: node .github/release-notes.mjs --github-output
+
       - name: Build and upload release packages
         uses: tauri-apps/tauri-action@v0
         id: build
@@ -108,16 +112,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: RufeShell v__VERSION__
-          releaseBody: |
-            RufeShell is a modern SSH and local terminal workbench built with Rust and Tauri.
-
-            - Windows: x64/ARM64 NSIS installers and an x64 portable archive.
-            - Linux: Debian (`.deb`) package for x64 systems.
-            - macOS: Apple Silicon and Intel `.dmg` installers and `.app.tar.gz` archives (ad-hoc signed without Apple notarization; on first launch allow via System Settings -> Privacy & Security -> Open Anyway, or run `xattr -cr /Applications/RufeShell.app`).
-
-            Windows ConPTY and administrator tools require Windows; SSH, SFTP, monitoring, forwarding and other remote features remain available on other desktop platforms.
-
-            RufeShell 是基于 Rust 与 Tauri 的现代化 SSH 与本地终端工作台。Windows 安装包支持直接安装；macOS 为本地 ad-hoc 签名（未经 Apple 公证），首次打开若提示无法验证开发者，请在「系统设置 -> 隐私与安全性」点击「仍要打开」或执行 `xattr -cr /Applications/RufeShell.app`。
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           assetNamePattern: RufeShell_v[version]_${{ matrix.assetPlatform }}_[arch][setup][ext]

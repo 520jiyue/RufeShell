@@ -59,7 +59,11 @@ function showSshConfigPreview(): void {
   let path: string | null = null;
   async function preview(file: string | null): Promise<void> {
     sources.forEach(button => button.disabled = true);
+    submit.type = "submit";
+    submit.textContent = t("sidebar.sshConfigImportSelected");
+    submit.onclick = null;
     submit.disabled = true;
+    result.classList.add("form-error");
     result.textContent = "";
     list.replaceChildren();
     try {

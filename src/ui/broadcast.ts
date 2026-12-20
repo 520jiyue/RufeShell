@@ -145,7 +145,7 @@ export async function sendSessionInput(source: Session, data: string, command?: 
       if (result && command !== undefined) {
         result.textContent = t("broadcast.written");
         if (target.id !== id) return;
-        const entry = recordCommandHistory(target, command, "sent");
+        const entry = recordCommandHistory(target, command, "sent", false);
         if (entry) target.lastHistoryEntryId = entry.id;
       }
     } catch (error) {
@@ -158,7 +158,7 @@ export async function sendSessionInput(source: Session, data: string, command?: 
       if (result && command !== undefined) {
         result.textContent = uncertain ? detail : t("broadcast.failed", { detail });
         result.classList.add("form-error");
-        if (!uncertain && target.id === id) recordCommandHistory(target, command, "failed");
+        if (!uncertain && target.id === id) recordCommandHistory(target, command, "failed", false);
       } else if (group === batch) {
         stopBroadcast();
         notify(t("broadcast.sendFailed", { name, detail }), true);

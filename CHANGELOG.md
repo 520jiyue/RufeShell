@@ -1,5 +1,43 @@
 # Changelog / 更新日志
 
+## v1.3.7
+
+### Features
+- **Multi-hop `ProxyJump` & in-band per-hop authentication** (PR #5): Supports configuring up to 8-hop `ProxyJump` routes with per-hop host key verification (`HostKeyAlias`), password / private key passphrase / multi-round `keyboard-interactive` authentication, reusing the authenticated route for terminal, SFTP, telemetry, and port forwarding.
+- **Upstream proxies & target-scoped SSH Agent forwarding** (PR #5): Supports HTTP CONNECT / SOCKS5 first-hop proxies with isolated credential storage and remote DNS resolution, plus opt-in, target-bound SSH Agent forwarding that automatically revokes on config edit or disconnect.
+- **Safe OpenSSH config import** (PR #5): Preview and selectively import `~/.ssh/config` or custom SSH config files with isolated `Include` scopes, zero external command execution, literal `Host` aliases (including `:` / `/`), and per-entry blocking for unsupported/invalid directives.
+- **Multi-terminal command & live input broadcast** (PR #5): Broadcast quick commands or live terminal input to selected SSH sessions with per-session ordered queues, delivery receipts, and automatic stop on password prompt or disconnect.
+- **Unified typography & cross-platform font stacks** (PR #5): Standardized `--font-size-*` scale and cross-platform font fallback stacks.
+
+### Fixes, Security & Release Notes
+- **SFTP transfer & SSH session hardening** (PR #4): Fixed queued cancel/retry and out-of-order progress events, protected transfer targets with rollback on replacement failure, preserved SSH initial output banner, fixed reconnect/close races and host key save atomicity, added native keyring backends on macOS (`apple-native`) and Linux (`sync-secret-service` + `crypto-rust`), structured `AppError` codes with localized messages, and tightened Windows UAC bridge named-pipe DACL + peer PID/image verification.
+- **Connection persistence & import/export hardening** (PR #5): Atomic credential + `workbench.json` + `connections.json` writes with rollback, validation for proxy / `HostKeyAlias` / jump loops, dependent-jump delete warnings, dangling-reference export errors, debounced state flushing before backend edits, and reconnect-failure badge reset.
+- **Post-review fixes**:
+  - Cleared stale `proxy:{id}` credentials when changing proxy `kind`, `host`, `port`, or `username` without supplying a new proxy password.
+  - Rejected unsafe remote filenames (`/`, `\`, `\0`, `..`, non-normal path components) during recursive SFTP directory downloads.
+  - Restored `checkPrompt = false` for explicit quick-command/snippet/history sends so they remain recorded in command history.
+  - Reset SSH config import submit button and error styling when re-previewing after an import.
+  - Parsed `ProxyJump` entries with spaces after commas, treated `HostKeyAlias none` as unset, and blocked invalid `HostKeyAlias` values during preview.
+- **Automated release notes from `CHANGELOG.md`**: GitHub Releases and in-app updater `latest.json` now automatically include the current version's bilingual changelog alongside download/install notes.
+
+### 中文说明
+- **多跳 `ProxyJump` 跳板机与带内逐跳认证**（PR #5）：支持最多 8 跳 `ProxyJump` 路由，逐跳带内校验主机公钥指纹（支持 `HostKeyAlias`）、密码/私钥口令与多轮 `keyboard-interactive` 认证，并复用同一链路承载终端、SFTP、资源监控与端口转发。
+- **上游代理与按目标授权的 SSH Agent 转发**（PR #5）：支持 HTTP CONNECT / SOCKS5 首跳代理（凭据隔离存储、远端域名解析），新增默认关闭、按目标会话绑定授权且变更/断开即撤销的 SSH Agent 转发。
+- **安全导入 OpenSSH 配置**（PR #5）：支持预览与选择性导入 `~/.ssh/config` 或自定义配置文件，严格隔离 `Include` 作用域、绝不执行外部命令、支持含 `:` / `/` 的字面 `Host` 别名，异常条目仅标记自身阻塞而不影响整体预览。
+- **多终端命令与实时输入广播**（PR #5）：支持向多个已选 SSH 会话广播快捷命令或实时输入，保留每会话串行队列与投递回执，检测到密码提示或目标断开时自动中止。
+- **字体栈与排版字号统一**（PR #5）：建立 `--font-size-*` 字号阶梯与跨平台字体回退栈。
+- **SFTP 传输、SSH 会话与系统凭据加固**（PR #4）：修复排队取消、重试与进度乱序，保护传输目标并在替换失败时回滚；修复 SSH 首屏丢失与重连关闭竞态；补齐 macOS / Linux 原生凭据后端与结构化中英文错误码；加固 Windows UAC 命名管道 DACL 与对端进程校验。
+- **连接持久化与交互加固**（PR #5）：保存/更新连接原子化写入并支持异常回滚，统一校验代理 / `HostKeyAlias` / 跳板环路，补充被引用跳板删除提示、导出悬空引用定位与重连失败状态复位。
+- **合入审查附加修复**：
+  - 修改代理类型、地址、端口或用户名且未重新填写代理密码时自动清除旧 `proxy:{id}` 凭据。
+  - 递归下载 SFTP 目录时校验远端文件名，拦截路径穿越（`/`、`\`、`\0`、`..` 等）。
+  - 恢复显式快捷命令/片段/历史指令的 `checkPrompt = false`，避免被终端末尾提示误过滤。
+  - 修复 SSH 配置导入完成后重新预览时提交按钮与错误样式未复位的问题。
+  - 支持逗号后带空格的 `ProxyJump` 列表，将 `HostKeyAlias none` 视作未设置并在预览阶段拦截非法别名。
+- **Release 自动写入更新日志**：GitHub Release 页面与应用内更新 `latest.json` 现在会自动提取对应版本的 `CHANGELOG.md` 改动说明并附带下载与安装提示。
+
+---
+
 ## v1.3.6
 
 ### Fixes & Reliability
