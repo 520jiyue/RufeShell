@@ -13,7 +13,7 @@ import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
 
 let conflictResolver: ((policy: ConflictPolicy | null) => void) | null = null;
 const completionWaiters = new Map<string, () => void>();
-let onAnyTransferDone: (sessionId: string) => void = () => {};
+let onAnyTransferDone: (sessionId: string, direction: TransferDirection) => void = () => {};
 const throughputSamples: { time: number; bytes: number }[] = [];
 let transferUiRaf = 0;
 
@@ -50,25 +50,29 @@ function scheduleTransferUiRefresh(): void {
   });
 }
 
-const TRANSFER_STATUS_RANK: Record<TransferTask["status"], number> = {
-  queued: 1,
-  running: 2,
-  paused: 2,
-  completed: 3,
-  failed: 3,
-  cancelled: 3,
-};
+function isFinished(task: TransferTask): boolean {
+  return ["completed", "failed", "cancelled"].includes(task.status);
+}
 
-function upsertTransferTask(task: TransferTask): TransferTask {
+function upsertTransferTask(task: TransferTask, initial = false): TransferTask {
   const existing = state.transfers.get(task.id);
-  if (existing && TRANSFER_STATUS_RANK[existing.status] > TRANSFER_STATUS_RANK[task.status]) {
-    return existing;
-  }
+  // IPC replies and events can arrive in either order, including after a retry.
+  if (existing && existing.revision >= task.revision) return existing;
   state.transfers.set(task.id, task);
+  if (!initial) recordThroughputDelta(existing, task);
+  if (!initial && isFinished(task) && existing?.status !== task.status) {
+    completionWaiters.get(task.id)?.();
+    completionWaiters.delete(task.id);
+    if (task.status === "completed") {
+      onAnyTransferDone(task.session_id, task.direction);
+    } else if (task.status === "failed" && task.error) {
+      notify(t("transfers.failure", { name: task.file_name, error: task.error }), true);
+    }
+  }
   return task;
 }
 
-export function setTransferCompleteCallback(handler: (sessionId: string) => void): void {
+export function setTransferCompleteCallback(handler: typeof onAnyTransferDone): void {
   onAnyTransferDone = handler;
 }
 
@@ -172,7 +176,7 @@ export function renderTransferList(): void {
           </div>
           <div class="transfer-paths">
             <span title="${escapeHtml(task.local_path)}">${escapeHtml(task.local_path)}</span>
-            <span>→</span>
+            <span>${task.direction === "upload" ? "→" : "←"}</span>
             <span title="${escapeHtml(task.remote_path)}">${escapeHtml(task.remote_path)}</span>
           </div>
           <div class="transfer-progress-track"><span style="width:${percent}%"></span></div>
@@ -207,7 +211,7 @@ function askConflictPolicy(conflicts: TransferConflict[]): Promise<ConflictPolic
           <strong>${escapeHtml(item.file_name)}</strong>
           <div class="conflict-meta">
             <span>${escapeHtml(t("conflict.source", { size: formatBytes(item.source_size) }))}</span>
-            <span>${escapeHtml(t("conflict.target", { size: item.target_size > 0 ? formatBytes(item.target_size) : t("conflict.onlyPart") }))}</span>
+            <span>${escapeHtml(t("conflict.target", { size: item.target_exists ? formatBytes(item.target_size) : t("conflict.onlyPart") }))}</span>
             ${partialNote}
           </div>
         </div>
@@ -230,10 +234,7 @@ function askConflictPolicy(conflicts: TransferConflict[]): Promise<ConflictPolic
 
 function waitForTaskCompletion(taskId: string): Promise<void> {
   const existing = state.transfers.get(taskId);
-  if (
-    existing &&
-    ["completed", "failed", "cancelled"].includes(existing.status)
-  ) {
+  if (!existing || isFinished(existing)) {
     return Promise.resolve();
   }
   return new Promise(resolve => {
@@ -255,7 +256,7 @@ export async function startFileUploads(
   }
   if (!pairs.length) return;
 
-  let policy: ConflictPolicy = "overwrite";
+  let policy: ConflictPolicy = "ask";
   try {
     const conflicts = await api.inspectTransferConflicts(session.id, "upload", pairs);
     if (conflicts.length > 0) {
@@ -280,7 +281,7 @@ export async function startFileUploads(
           conflictPolicy: policy,
         }),
       );
-      if (!["completed", "failed", "cancelled"].includes(task.status)) {
+      if (!isFinished(task)) {
         waiterIds.push(task.id);
       }
     } catch (error) {
@@ -311,7 +312,7 @@ export async function startFileDownload(
   remotePath: string,
   localPath: string,
 ): Promise<void> {
-  let policy: ConflictPolicy = "overwrite";
+  let policy: ConflictPolicy = "ask";
   try {
     const conflicts = await api.inspectTransferConflicts(session.id, "download", [
       [localPath, remotePath],
@@ -334,9 +335,9 @@ export async function startFileDownload(
       remotePath,
       conflictPolicy: policy,
     });
-    state.transfers.set(task.id, task);
+    const current = upsertTransferTask(task);
     updateTransferStatusPill();
-    notify(t("transfers.queuedDownload", { name: task.file_name }));
+    if (!isFinished(current)) notify(t("transfers.queuedDownload", { name: task.file_name }));
   } catch (error) {
     notify(friendlyError(error), true);
   }
@@ -378,37 +379,38 @@ export async function initTransfersUI(): Promise<void> {
   $("#transfer-status-pill").addEventListener("click", openTransferDialog);
 
   $("#transfer-clear-btn").addEventListener("click", async () => {
-    const remaining = await api.clearFinishedTransfers();
-    state.transfers.clear();
-    for (const task of remaining) state.transfers.set(task.id, task);
-    updateTransferStatusPill();
-    renderTransferList();
+    const before = new Map(state.transfers);
+    try {
+      const remaining = await api.clearFinishedTransfers();
+      const ids = new Set(remaining.map(task => task.id));
+      for (const [id, task] of before) {
+        if (!ids.has(id) && state.transfers.get(id) === task && isFinished(task)) {
+          state.transfers.delete(id);
+        }
+      }
+      for (const task of remaining) upsertTransferTask(task);
+      updateTransferStatusPill();
+      renderTransferList();
+    } catch (error) {
+      notify(friendlyError(error), true);
+    }
   });
 
   $("#transfer-list").addEventListener("click", async event => {
     const target = event.target as HTMLElement;
-    const pauseBtn = target.closest<HTMLButtonElement>("[data-tx-pause]");
-    if (pauseBtn) {
-      const updated = await api.pauseTransfer(pauseBtn.dataset.txPause!);
-      state.transfers.set(updated.id, updated);
+    const button = target.closest<HTMLButtonElement>("[data-tx-pause], [data-tx-resume], [data-tx-cancel]");
+    if (!button) return;
+    const { txPause, txResume, txCancel } = button.dataset;
+    button.disabled = true;
+    try {
+      if (txPause) upsertTransferTask(await api.pauseTransfer(txPause));
+      if (txResume) upsertTransferTask(await api.resumeTransfer(txResume));
+      if (txCancel) upsertTransferTask(await api.cancelTransfer(txCancel));
       updateTransferStatusPill();
       renderTransferList();
-      return;
-    }
-    const resumeBtn = target.closest<HTMLButtonElement>("[data-tx-resume]");
-    if (resumeBtn) {
-      const updated = await api.resumeTransfer(resumeBtn.dataset.txResume!);
-      state.transfers.set(updated.id, updated);
-      updateTransferStatusPill();
-      renderTransferList();
-      return;
-    }
-    const cancelBtn = target.closest<HTMLButtonElement>("[data-tx-cancel]");
-    if (cancelBtn) {
-      const updated = await api.cancelTransfer(cancelBtn.dataset.txCancel!);
-      state.transfers.set(updated.id, updated);
-      updateTransferStatusPill();
-      renderTransferList();
+    } catch (error) {
+      button.disabled = false;
+      notify(friendlyError(error), true);
     }
   });
 
@@ -423,36 +425,15 @@ export async function initTransfersUI(): Promise<void> {
     if (conflictResolver) conflictResolver(null);
   });
 
+  await onTransferEvent(task => {
+    if (upsertTransferTask(task) === task) scheduleTransferUiRefresh();
+  });
+
   try {
     const initial = await api.listTransfers();
-    for (const task of initial) state.transfers.set(task.id, task);
+    for (const task of initial) upsertTransferTask(task, true);
     updateTransferStatusPill();
   } catch {
     // Ignore in preview mode
   }
-
-  await onTransferEvent(task => {
-    const prev = state.transfers.get(task.id);
-    const accepted = upsertTransferTask(task);
-    if (accepted === task) {
-      recordThroughputDelta(prev, task);
-    }
-    scheduleTransferUiRefresh();
-
-    if (
-      ["completed", "failed", "cancelled"].includes(task.status) &&
-      prev?.status !== task.status
-    ) {
-      const waiter = completionWaiters.get(task.id);
-      if (waiter) {
-        completionWaiters.delete(task.id);
-        waiter();
-      }
-      if (task.status === "completed") {
-        onAnyTransferDone(task.session_id);
-      } else if (task.status === "failed" && task.error) {
-        notify(`传输失败 (${task.file_name})：${task.error}`, true);
-      }
-    }
-  });
 }

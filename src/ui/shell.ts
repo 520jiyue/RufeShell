@@ -33,6 +33,7 @@ export function mountShell(): void {
             <span data-i18n="sidebar.servers">服务器列表</span>
             <div class="sidebar-heading-actions">
               <button id="import-connections" class="icon-button" type="button" data-i18n-title="sidebar.import" title="导入连接配置">${icon("upload")}</button>
+              <button id="import-ssh-config" class="icon-button" type="button" data-i18n-title="sidebar.importSshConfig" title="导入 SSH 配置">${icon("key")}</button>
               <button id="export-connections" class="icon-button" type="button" data-i18n-title="sidebar.export" title="导出连接配置（不含密码）">${icon("download")}</button>
               <button id="add-connection" class="icon-button accent-subtle" type="button" data-i18n-title="sidebar.newConn" title="新建连接 (Ctrl+N)">${icon("plus")}</button>
             </div>
@@ -391,11 +392,21 @@ export function mountShell(): void {
           <label class="port-field"><span data-i18n="conn.timeout">超时(秒)</span><input name="timeout" type="number" min="3" max="120" placeholder="15" /></label>
         </div>
         <label><span data-i18n="conn.tags">标签（英文逗号分隔）</span><input name="tags" data-i18n-placeholder="conn.tagsPlaceholder" placeholder="例如：web, nginx, 华东" /></label>
+        <details id="ssh-route">
+          <summary data-i18n="conn.jumpHosts">跳板与主机密钥</summary>
+          <div id="jump-list"></div>
+          <div class="jump-controls">
+            <select id="jump-choice" data-i18n-aria="conn.jumpAdd" aria-label="添加跳板"></select>
+            <button id="jump-add" class="subtle" type="button" data-i18n="conn.jumpAdd">添加跳板</button>
+          </div>
+          <label><span data-i18n="conn.hostKeyAlias">主机密钥别名</span><input name="host_key_alias" maxlength="255" placeholder="HostKeyAlias" /></label>
+        </details>
         <fieldset>
           <legend data-i18n="conn.authMethod">认证方式</legend>
           <div class="auth-options">
             <label class="auth-pill"><input type="radio" name="auth" value="password" checked /><span data-i18n="conn.authPwd">密码认证</span></label>
             <label class="auth-pill"><input type="radio" name="auth" value="private_key" /><span data-i18n="conn.authKey">私钥认证</span></label>
+            <label class="auth-pill"><input type="radio" name="auth" value="keyboard_interactive" /><span data-i18n="conn.authInteractive">交互式认证</span></label>
           </div>
         </fieldset>
         <label id="password-field"><span id="password-label-text" data-i18n="conn.password">密码</span><input name="password" type="password" data-i18n-placeholder="conn.passwordPlaceholder" placeholder="连接密码" autocomplete="new-password" /></label>
@@ -410,6 +421,15 @@ export function mountShell(): void {
             <input name="private_key_passphrase" type="password" data-i18n-placeholder="conn.keyPassphrasePlaceholder" placeholder="若私钥未加密可留空" autocomplete="new-password" />
           </label>
         </div>
+        <details class="connection-routing">
+          <summary data-i18n="conn.routing">连接路由与 Agent</summary>
+          <label class="check-pill"><input name="agent_forward" type="checkbox" /><span data-i18n="conn.agentForward">允许此目标请求本机 SSH Agent 签名</span></label>
+          <label><span data-i18n="conn.proxy">上游代理</span><select name="proxy_kind"><option value="none" data-i18n="conn.proxyNone">不使用代理</option><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select></label>
+          <div id="proxy-fields" class="hidden">
+            <div class="form-row"><label class="host-field"><span data-i18n="conn.proxyHost">代理主机</span><input name="proxy_host" /></label><label class="port-field"><span data-i18n="conn.proxyPort">端口</span><input name="proxy_port" type="number" min="1" max="65535" value="8080" /></label></div>
+            <div class="form-row"><label class="host-field"><span data-i18n="conn.proxyUser">代理用户名（可选）</span><input name="proxy_username" autocomplete="username" /></label><label class="host-field"><span data-i18n="conn.proxyPassword">代理密码</span><input name="proxy_password" type="password" autocomplete="new-password" /></label></div>
+          </div>
+        </details>
         <div class="inline-checks">
           <label class="check-pill"><input name="favorite" type="checkbox" /><span data-i18n="conn.favorite">★ 设为收藏服务器</span></label>
           <label class="check-pill"><input name="auto_reconnect" type="checkbox" checked /><span data-i18n="conn.autoReconnect">断线自动重连</span></label>
@@ -426,10 +446,10 @@ export function mountShell(): void {
       <div class="connect-dialog-inner">
         <div class="dialog-heading">
           <div>
-            <span class="eyebrow">SECURE CONNECTION</span>
+            <span class="eyebrow" id="auth-route">SSH</span>
             <h2 id="host-dialog-title" data-i18n="host.title">核对服务器身份</h2>
           </div>
-          <button type="button" class="icon-button close-dialog" data-i18n-title="common.close" title="关闭">${icon("x")}</button>
+          <button type="button" class="icon-button" data-auth-cancel data-i18n-title="common.close" title="关闭">${icon("x")}</button>
         </div>
         <div class="connect-target">${icon("server")}<span id="connect-target"></span></div>
         <div class="security-notice">${icon("shield")}<p id="host-notice" data-i18n="host.fetchingNotice">正在自动获取服务器身份，无需手动填写公钥。</p></div>
@@ -440,11 +460,16 @@ export function mountShell(): void {
         <div id="password-entry" class="password-entry hidden">
           <label id="connection-password-label" for="connection-password" data-i18n="host.loginPwd">登录密码</label>
           <input id="connection-password" type="password" autocomplete="current-password" data-i18n-placeholder="host.loginPwdPlaceholder" placeholder="请输入该服务器的登录密码" />
-          <label class="remember-password"><input id="remember-password" type="checkbox" checked /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到 Windows 凭据库，下次自动登录</span></label>
+          <label class="remember-password"><input id="remember-password" type="checkbox" /><span id="remember-password-label" data-i18n="host.rememberPwd">保存到系统凭据库，下次自动登录</span></label>
+        </div>
+        <div id="auth-interactive" class="auth-interactive hidden" aria-live="polite">
+          <h3 id="auth-interactive-title"></h3>
+          <p id="auth-interactive-instructions"></p>
+          <div id="auth-interactive-prompts"></div>
         </div>
         <div id="connect-error" class="form-error"></div>
         <div class="dialog-actions">
-          <button type="button" class="subtle close-dialog" data-i18n="common.cancel">取消</button>
+          <button type="button" class="subtle" data-auth-cancel data-i18n="common.cancel">取消</button>
           <button id="accept-once" class="subtle" type="button" data-i18n="host.acceptOnce">只接受本次</button>
           <button id="accept-save" class="primary" type="button" data-i18n="host.acceptSave">接受并保存</button>
         </div>

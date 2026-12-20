@@ -24,32 +24,35 @@ dialog form {
 
 .eyebrow {
   color: var(--accent-bright);
-  font-size: 9.5px;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 2px;
 }
 
 .dialog-heading h2 {
-  font-size: 21px;
+  font-size: var(--font-size-xl);
   font-weight: 600;
   margin: 6px 0 0;
 }
 
 .dialog-description {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.75;
   color: var(--text-secondary);
   margin: 10px 0 18px;
 }
 
 form > label,
+.connection-routing > label:not(.check-pill),
+#ssh-route label,
 .form-row label,
-#private-key-field > label {
+#private-key-field > label,
+#vars-fields label {
   display: flex;
   flex-direction: column;
   gap: 7px;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   margin-bottom: 14px;
 }
@@ -67,6 +70,37 @@ form > label,
   margin-bottom: 0;
 }
 
+.connection-routing,
+#ssh-route {
+  margin: 6px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.connection-routing summary,
+#ssh-route summary {
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.connection-routing summary:hover,
+#ssh-route summary:hover {
+  color: var(--text-primary);
+}
+
+.connection-routing[open] summary,
+#ssh-route[open] summary { margin-bottom: 12px; }
+.connection-routing .form-row { gap: 10px; }
+.connection-routing label { margin-bottom: 10px; }
+.connection-routing .check-pill { flex-direction: row; align-items: center; }
+.connection-routing .check-pill input { width: auto; }
+
 dialog input,
 dialog textarea,
 dialog select {
@@ -77,7 +111,8 @@ dialog select {
   color: var(--text-primary);
   outline: none;
   width: 100%;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
+  font-weight: 400;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -96,7 +131,7 @@ dialog textarea::placeholder {
 dialog textarea {
   resize: vertical;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 
@@ -132,9 +167,10 @@ dialog textarea {
 
 .check-pill {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -158,7 +194,7 @@ dialog textarea {
   margin: 14px 0 8px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--accent-bright);
   letter-spacing: 0.6px;
@@ -178,15 +214,40 @@ fieldset {
 }
 
 legend {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: 8px;
 }
 
+#ssh-route label {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.jump-controls,
+#jump-list > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: var(--font-size-sm);
+}
+
+.jump-controls .ui-select,
+#jump-list span {
+  flex: 1;
+  min-width: 0;
+}
+
+#jump-list span {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
 .auth-options {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   gap: 10px;
 }
 
@@ -200,7 +261,7 @@ legend {
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-card);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
@@ -230,7 +291,7 @@ legend {
 
 .form-error {
   color: var(--danger);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   min-height: 14px;
   margin-bottom: 10px;
@@ -277,7 +338,7 @@ select option {
 }
 
 .security-notice p {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.7;
   color: var(--text-primary);
   margin: 0;
@@ -286,7 +347,7 @@ select option {
 /* Host verification dialog */
 #connect-dialog {
   width: min(580px, calc(100vw - 40px));
-  overflow: hidden;
+  overflow: auto;
 }
 
 .connect-dialog-inner {
@@ -298,9 +359,9 @@ select option {
 }
 
 #connect-dialog .dialog-heading h2 {
-  font-size: 23px;
+  font-size: var(--font-size-xl);
   font-weight: 600;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.3px;
   margin-top: 8px;
 }
 
@@ -322,7 +383,7 @@ select option {
   margin: 14px 0 20px;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .connect-target svg {
@@ -354,13 +415,13 @@ select option {
 
 .host-details dt {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
-.host-details dt span {
+.host-details dt span:last-child {
   margin-left: 6px;
   color: var(--accent);
-  font-size: 9px;
+  font-size: var(--font-size-2xs);
   letter-spacing: 1px;
 }
 
@@ -378,7 +439,7 @@ select option {
 
 .host-details .key-type dd {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
 }
 
@@ -389,8 +450,64 @@ select option {
   background: var(--bg-input);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.7;
+}
+
+.auth-interactive {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.auth-interactive h3,
+.auth-interactive p {
+  margin: 0;
+}
+
+.auth-interactive h3 {
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.auth-interactive p {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+#auth-interactive-prompts {
+  display: grid;
+  gap: 10px;
+}
+
+#auth-interactive-prompts label {
+  display: grid;
+  gap: 6px;
+  font-size: var(--font-size-sm);
+}
+
+#auth-interactive-prompts label,
+#auth-route,
+#connect-target,
+#host-notice,
+.auth-interactive {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#auth-interactive-prompts label,
+#auth-interactive-prompts input {
+  min-width: 0;
+}
+
+.auth-interactive p:empty,
+.auth-interactive h3:empty {
+  display: none;
 }
 
 .password-entry {
@@ -403,7 +520,7 @@ select option {
 
 .password-entry > label:first-child {
   display: block;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   margin-bottom: 9px;
 }
@@ -413,7 +530,7 @@ select option {
   align-items: center;
   gap: 7px;
   margin-top: 11px;
-  font-size: 11px;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -427,7 +544,7 @@ select option {
 
 #connect-dialog .form-error {
   margin: 0 0 12px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 #connect-dialog .form-error:empty {
@@ -460,7 +577,7 @@ select option {
   border-top: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
 }
 
 .dialog-footnote svg {
@@ -484,14 +601,15 @@ select option {
 
 .editor-heading h2 {
   margin: 6px 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 600;
 }
 
 .editor-heading p {
   margin: 0;
   color: var(--text-muted);
-  font: 11px var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -507,7 +625,9 @@ select option {
   padding: 18px 22px;
   background: var(--bg-terminal);
   color: var(--text-primary);
-  font: 13px/1.7 var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-md);
+  line-height: 1.7;
   tab-size: 4;
 }
 
@@ -527,7 +647,7 @@ select option {
   padding: 12px 22px;
   border-top: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
 }
 
 .editor-footer .dialog-actions {
@@ -540,6 +660,52 @@ dialog.wide-dialog {
   height: min(680px, calc(100vh - 60px));
   overflow: hidden;
 }
+
+.ssh-config-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 24px 20px;
+}
+
+.ssh-config-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.ssh-config-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--font-size-sm);
+}
+
+.ssh-config-row:last-child { border-bottom: 0; }
+.ssh-config-row > input { flex: none; width: auto; margin-top: 7px; accent-color: var(--accent); cursor: pointer; }
+.ssh-config-row > span { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
+.ssh-config-row input[type="text"] { padding: 6px 10px; font-size: var(--font-size-sm); }
+.ssh-config-row .ui-select-trigger { height: 30px; padding: 0 10px; font-size: var(--font-size-sm); }
+.ssh-config-row small { color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.ssh-config-row .ssh-config-details { font-family: var(--font-sans); color: var(--warn-text); }
+.ssh-config-row .ssh-config-details:empty { display: none; }
+.ssh-config-row.is-blocked { opacity: 0.65; }
+.ssh-config-result {
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 96px;
+  overflow: auto;
+  margin: 10px 0 0;
+}
+.ssh-config-result.form-error { color: var(--danger); }
 
 .modal-shell {
   display: flex;
@@ -558,8 +724,12 @@ dialog.wide-dialog {
 
 .modal-head h2 {
   margin: 6px 0 0;
-  font-size: 20px;
+  font-size: var(--font-size-xl);
   font-weight: 600;
+}
+
+.modal-head > h2 {
+  margin-top: 0;
 }
 
 .modal-toolbar {
@@ -590,13 +760,13 @@ dialog.wide-dialog {
 
 .modal-search-wrap input {
   padding: 8px 12px 8px 34px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .modal-toolbar select {
   width: 140px;
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .modal-scroll-list {
@@ -609,7 +779,7 @@ dialog.wide-dialog {
   padding: 10px 24px;
   border-top: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   background: var(--bg-card);
   flex: none;
 }
@@ -617,7 +787,7 @@ dialog.wide-dialog {
 .empty-drawer {
   text-align: center;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.9;
   padding: 56px 20px;
 }
@@ -650,7 +820,7 @@ dialog.wide-dialog {
 
 .history-command {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -660,14 +830,14 @@ dialog.wide-dialog {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
 .history-outcome {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
 }
 
@@ -729,12 +899,12 @@ dialog.wide-dialog {
 }
 
 .snippet-editor-head strong {
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 .snippet-editor-head .subtle {
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
 .snippet-card {
@@ -766,12 +936,12 @@ dialog.wide-dialog {
 }
 
 .snippet-title-wrap strong {
-  font-size: 13.5px;
+  font-size: var(--font-size-md);
   font-weight: 600;
 }
 
 .snippet-group-pill {
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
@@ -792,7 +962,7 @@ dialog.wide-dialog {
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -803,13 +973,13 @@ dialog.wide-dialog {
   align-items: center;
   gap: 10px;
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
 .snippet-var-badge {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   color: var(--sky);
 }
 
@@ -823,14 +993,14 @@ dialog.wide-dialog {
 
 .vars-preview-box span {
   display: block;
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
   margin-bottom: 5px;
 }
 
 .vars-preview-box code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--accent-bright);
   overflow-wrap: anywhere;
 }
@@ -851,7 +1021,7 @@ dialog.wide-dialog {
 
 .shortcut-group h3 {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--accent-bright);
 }
@@ -863,7 +1033,7 @@ dialog.wide-dialog {
   gap: 10px;
   padding: 7px 0;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -873,7 +1043,7 @@ dialog.wide-dialog {
 
 .keycap {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   padding: 2px 7px;
   border-radius: 5px;
   background: var(--bg-card);
@@ -917,15 +1087,17 @@ dialog.wide-dialog {
   min-width: 0;
 }
 
-.transfer-title strong {
+.transfer-title strong,
+.conflict-row strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
+  font-weight: 600;
 }
 
 .transfer-dir {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono);
   padding: 2px 6px;
   border-radius: 4px;
@@ -939,7 +1111,7 @@ dialog.wide-dialog {
 }
 
 .transfer-state-pill {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -954,7 +1126,7 @@ dialog.wide-dialog {
   gap: 6px;
   margin-top: 4px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   overflow: hidden;
 }
@@ -989,7 +1161,7 @@ dialog.wide-dialog {
   justify-content: space-between;
   gap: 8px;
   margin-top: 6px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono);
   color: var(--text-secondary);
 }
@@ -1001,7 +1173,7 @@ dialog.wide-dialog {
 .transfer-checksum.is-bad,
 .transfer-error {
   color: var(--danger-text);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   margin-top: 4px;
 }
 
@@ -1010,7 +1182,7 @@ dialog.wide-dialog {
   flex-direction: column;
   gap: 3px;
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono);
   color: var(--text-secondary);
 }
@@ -1046,12 +1218,12 @@ dialog.wide-dialog {
   grid-template-columns: 76px 1fr 1fr 1fr;
   align-items: center;
   justify-items: center;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .chmod-head {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
 .chmod-row span {
@@ -1067,7 +1239,7 @@ dialog.wide-dialog {
   border: 1px solid var(--border);
   background: var(--bg-input);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow: auto;
   max-height: 46vh;
@@ -1133,7 +1305,7 @@ dialog.prompt-dialog {
   border: 1px solid var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
 }
 
@@ -1197,13 +1369,13 @@ dialog.prompt-dialog {
 }
 
 .priv-choice-copy strong {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .priv-choice-copy small {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   color: var(--text-muted);
 }
@@ -1232,19 +1404,19 @@ dialog.prompt-dialog {
 }
 
 .updater-ver-chip span {
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
 }
 
 .updater-ver-chip strong {
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-family: var(--font-mono);
   color: var(--text-primary);
 }
 
 .updater-ver-arrow {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--font-size-sm);
 }
 
 .updater-status-box {
@@ -1255,7 +1427,7 @@ dialog.prompt-dialog {
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--bg-card);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--text-secondary);
   margin-bottom: 12px;
@@ -1288,7 +1460,7 @@ dialog.prompt-dialog {
 }
 
 .updater-notes-title {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 6px;
@@ -1302,7 +1474,7 @@ dialog.prompt-dialog {
   background: var(--bg-input);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   max-height: 150px;
   overflow: auto;
@@ -1339,7 +1511,7 @@ dialog.prompt-dialog {
 }
 
 .updater-progress-text {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono);
   color: var(--text-secondary);
 }
@@ -1351,6 +1523,6 @@ dialog.prompt-dialog {
   border: 1px solid var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }

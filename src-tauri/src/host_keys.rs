@@ -33,17 +33,26 @@ impl HostKeyStore {
     }
 
     pub fn save(&self, host: &str, port: u16, key: &str) -> Result<(), AppError> {
+        if host.is_empty()
+            || host.starts_with('#')
+            || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(AppError::Validation("主机密钥别名无效".into()));
+        }
         let key = PublicKey::from_openssh(key)
             .map_err(|error| AppError::Validation(format!("主机公钥无效：{error}")))?;
         let mut keys = self.keys.lock().expect("主机密钥锁不可用");
-        keys.insert(endpoint(host, port), key.to_openssh().map_err(ssh)?);
-        let text = keys
+        let mut next = keys.clone();
+        next.insert(endpoint(host, port), key.to_openssh().map_err(ssh)?);
+        let text = next
             .iter()
             .map(|(endpoint, key)| format!("{endpoint} {key}\n"))
             .collect::<String>();
         let temp = self.path.with_extension("tmp");
         std::fs::write(&temp, text).map_err(storage)?;
-        replace_file(&temp, &self.path)
+        replace_file(&temp, &self.path)?;
+        *keys = next;
+        Ok(())
     }
 }
 
@@ -113,6 +122,14 @@ mod tests {
         let second = second.public_key().to_openssh().unwrap();
         store.save("server", 22, &first).unwrap();
         assert_eq!(store.get("server", 22).as_deref(), Some(first.as_str()));
+        let temp = store.path.with_extension("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(matches!(
+            store.save("server", 22, &second),
+            Err(AppError::Storage(_))
+        ));
+        assert_eq!(store.get("server", 22).as_deref(), Some(first.as_str()));
+        std::fs::remove_dir(temp).unwrap();
         store.save("server", 22, &second).unwrap();
         assert_eq!(store.get("server", 22).as_deref(), Some(second.as_str()));
         let reopened = HostKeyStore::open(directory.path().to_owned()).unwrap();

@@ -17,6 +17,22 @@ pub enum AppError {
     PassphraseInvalid,
     #[error("用户名或密码不正确，请重新输入")]
     AuthenticationFailed,
+    #[error("首次连接需要确认服务器身份")]
+    HostKeyUnknown,
+    #[error("已取消连接")]
+    ConnectionCancelled,
+    #[error("等待认证超时")]
+    ChallengeExpired,
+    #[error("跳板路径无效，请检查重复、循环、缺失的连接及总跳数（最多 8 跳）")]
+    InvalidRoute,
+    #[error("找不到 ~/.ssh/config，请选择 SSH 配置文件")]
+    DefaultSshConfigMissing,
+    #[error("交互式认证失败")]
+    InteractiveFailed,
+    #[error("无法连接本机 SSH Agent，请检查本机服务或关闭该目标的转发")]
+    AgentUnavailable,
+    #[error("目标服务器未接受 SSH Agent 转发请求")]
+    AgentRejected,
     #[error("SSH 错误：{0}")]
     Ssh(String),
     #[error("SFTP 错误：{0}")]
@@ -29,6 +45,53 @@ pub enum AppError {
     Io(String),
 }
 
+impl AppError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Validation(_) => "validation",
+            Self::Storage(_) => "storage",
+            Self::Credential(_) => "credential",
+            Self::PasswordRequired => "password_required",
+            Self::PassphraseRequired => "passphrase_required",
+            Self::PassphraseInvalid => "passphrase_invalid",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::HostKeyUnknown => "host_key_unknown",
+            Self::ConnectionCancelled => "connection_cancelled",
+            Self::ChallengeExpired => "challenge_expired",
+            Self::InvalidRoute => "invalid_route",
+            Self::DefaultSshConfigMissing => "default_ssh_config_missing",
+            Self::InteractiveFailed => "interactive_failed",
+            Self::AgentUnavailable => "agent_unavailable",
+            Self::AgentRejected => "agent_rejected",
+            Self::Ssh(_) => "ssh",
+            Self::Sftp(_) => "sftp",
+            Self::SessionNotFound => "session_not_found",
+            Self::HostKeyConfirmation(_) => "host_key_confirmation",
+            Self::Io(_) => "io",
+        }
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Validation(msg)
+            | Self::Storage(msg)
+            | Self::Credential(msg)
+            | Self::Ssh(msg)
+            | Self::Sftp(msg)
+            | Self::Io(msg) => Some(msg.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SerializedAppError<'a> {
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a str>,
+}
+
 impl serde::Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -36,7 +99,12 @@ impl serde::Serialize for AppError {
     {
         match self {
             Self::HostKeyConfirmation(info) => info.serialize(serializer),
-            _ => serializer.serialize_str(&self.to_string()),
+            _ => SerializedAppError {
+                code: self.code(),
+                message: self.to_string(),
+                detail: self.detail(),
+            }
+            .serialize(serializer),
         }
     }
 }
@@ -77,6 +145,7 @@ impl From<std::io::Error> for AppError {
 pub enum AuthKind {
     Password,
     PrivateKey,
+    KeyboardInteractive,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +228,26 @@ pub struct ConnectionMeta {
     pub sort_order: i64,
     pub connect_timeout_secs: Option<u64>,
     pub auto_reconnect: Option<bool>,
+    #[serde(default)]
+    pub jump_profile_ids: Vec<String>,
+    #[serde(default)]
+    pub host_key_alias: Option<String>,
+    #[serde(default)]
+    pub agent_forward: bool,
+    #[serde(default)]
+    pub proxy: Option<crate::proxy::ProxyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SshConfigImportResult {
+    pub imported: usize,
+    pub skipped: Vec<SshConfigImportSkip>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SshConfigImportSkip {
+    pub alias: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +320,9 @@ impl Default for AlertRule {
     }
 }
 
+pub const DEFAULT_FONT_FAMILY: &str =
+    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", ui-monospace, monospace";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
@@ -264,7 +356,7 @@ impl Default for TerminalSettings {
             close_action: "ask".into(),
             local_shell_privilege: "ask".into(),
             auto_check_updates: true,
-            font_family: "\"Cascadia Mono\", Consolas, monospace".into(),
+            font_family: DEFAULT_FONT_FAMILY.into(),
             font_size: 14,
             theme: "obsidian-emerald".into(),
             copy_on_select: false,
@@ -346,6 +438,8 @@ pub enum ConflictPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferTask {
     pub id: String,
+    #[serde(default)]
+    pub revision: u64,
     pub session_id: String,
     pub direction: TransferDirection,
     pub local_path: String,
@@ -369,6 +463,7 @@ pub struct TransferConflict {
     pub file_name: String,
     pub source_size: u64,
     pub target_size: u64,
+    pub target_exists: bool,
     pub source_modified_at: Option<i64>,
     pub target_modified_at: Option<i64>,
     pub part_bytes: u64,
@@ -628,6 +723,24 @@ mod tests {
         assert!(AppError::AuthenticationFailed
             .to_string()
             .contains("重新输入"));
+    }
+
+    #[test]
+    fn app_errors_serialize_with_structured_codes() {
+        let pwd = serde_json::to_value(AppError::PasswordRequired).unwrap();
+        assert_eq!(pwd["code"], "password_required");
+        assert!(pwd["message"].as_str().is_some());
+        assert!(pwd.get("detail").is_none());
+
+        let unknown = serde_json::to_value(AppError::HostKeyUnknown).unwrap();
+        assert_eq!(unknown["code"], "host_key_unknown");
+
+        let passphrase = serde_json::to_value(AppError::PassphraseInvalid).unwrap();
+        assert_eq!(passphrase["code"], "passphrase_invalid");
+
+        let ssh = serde_json::to_value(AppError::Ssh("connection refused".into())).unwrap();
+        assert_eq!(ssh["code"], "ssh");
+        assert_eq!(ssh["detail"], "connection refused");
     }
 
     #[test]
