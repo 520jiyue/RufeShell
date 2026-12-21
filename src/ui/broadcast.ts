@@ -48,6 +48,8 @@ export function stopBroadcast(): void {
   group = null;
   for (const result of document.querySelectorAll<HTMLElement>("#broadcast-results [data-pending]")) {
     result.textContent = t(result.dataset.pending === "writing" ? "broadcast.unknown" : "broadcast.skipped");
+    result.dataset.stopped = "1";
+    delete result.dataset.pending;
   }
   updateBar();
 }
@@ -121,7 +123,13 @@ export async function sendSessionInput(source: Session, data: string, command?: 
     return;
   }
   checkBroadcast();
-  if (group !== batch) return;
+  if (group !== batch) {
+    // Keep live typing in the active source terminal working even after broadcast auto-stops.
+    if (command === undefined) {
+      await enqueue(source, data, null);
+    }
+    return;
+  }
   const results = $("#broadcast-results");
   if (command !== undefined) {
     // Keep outstanding writes visible if another command is sent before they finish.
@@ -143,21 +151,25 @@ export async function sendSessionInput(source: Session, data: string, command?: 
     try {
       await enqueue(target, data, batch, result);
       if (result && command !== undefined) {
-        result.textContent = t("broadcast.written");
+        if (!result.dataset.stopped) {
+          result.textContent = t("broadcast.written");
+        }
         if (target.id !== id) return;
         const entry = recordCommandHistory(target, command, "sent", false);
         if (entry) target.lastHistoryEntryId = entry.id;
       }
     } catch (error) {
       if (error === skipped) {
-        if (result) result.textContent = t("broadcast.skipped");
+        if (result && !result.dataset.stopped) result.textContent = t("broadcast.skipped");
         return;
       }
       const uncertain = getErrorCode(error) === "ssh" || getErrorCode(error) === "io";
       const detail = uncertain ? t("broadcast.unknown") : friendlyError(error);
       if (result && command !== undefined) {
-        result.textContent = uncertain ? detail : t("broadcast.failed", { detail });
-        result.classList.add("form-error");
+        if (!result.dataset.stopped) {
+          result.textContent = uncertain ? detail : t("broadcast.failed", { detail });
+          result.classList.add("form-error");
+        }
         if (!uncertain && target.id === id) recordCommandHistory(target, command, "failed", false);
       } else if (group === batch) {
         stopBroadcast();

@@ -4,7 +4,7 @@ import {
   friendlyError,
   getErrorCode,
 } from "../api.ts";
-import { onLanguageChange, t } from "../i18n/index.ts";
+import { getLanguage, onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
   getActiveSession,
@@ -546,7 +546,10 @@ export function initConnections(): void {
         .filter(item => item.id !== profile.id && getConnectionMeta(item.id).jump_profile_ids.includes(profile.id))
         .map(item => item.name);
       const confirmMsg = dependents.length
-        ? t("sidebar.delConfirmJumpInUse", { name: profile.name, dependents: dependents.join("、") })
+        ? t("sidebar.delConfirmJumpInUse", {
+          name: profile.name,
+          dependents: dependents.join(getLanguage() === "zh-CN" ? "、" : ", "),
+        })
         : t("sidebar.delConfirm", { name: profile.name });
       if (!window.confirm(confirmMsg)) return;
       try {

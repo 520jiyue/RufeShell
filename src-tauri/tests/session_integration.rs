@@ -1149,6 +1149,7 @@ async fn jump_transport_closes_after_cancellation_and_channel_quota_failure() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn windows_credential_store_round_trip() {
     let id = format!("codex-temporary-test-{}", uuid::Uuid::new_v4());

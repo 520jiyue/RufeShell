@@ -115,9 +115,17 @@ impl Config {
                 continue;
             }
             for include in tokens {
-                let path = self.base.join(expand_home(&include));
+                let expanded = expand_home(&include);
+                let pattern = if expanded.is_absolute() {
+                    expanded.to_string_lossy().into_owned()
+                } else {
+                    PathBuf::from(Pattern::escape(&self.base.to_string_lossy()))
+                        .join(expanded)
+                        .to_string_lossy()
+                        .into_owned()
+                };
                 let mut matched = Vec::new();
-                for file in glob::glob(&path.to_string_lossy())
+                for file in glob::glob(&pattern)
                     .map_err(|err| AppError::Validation(err.to_string()))?
                 {
                     let file = file.map_err(|err| AppError::Io(err.to_string()))?;
@@ -140,7 +148,12 @@ impl Config {
         Ok(())
     }
 
-    fn resolve(&self, alias: &str) -> Result<SshConfigEntry, AppError> {
+    fn resolve(
+        &self,
+        alias: &str,
+        user_override: Option<&str>,
+        port_override: Option<u16>,
+    ) -> Result<SshConfigEntry, AppError> {
         let mut active = true;
         let mut scopes: Vec<bool> = Vec::new();
         let mut values = HashMap::<&str, &str>::new();
@@ -222,17 +235,19 @@ impl Config {
                 _ => (),
             }
         }
-        let username = values
-            .get("user")
-            .map(|s| s.to_string())
+        let username = user_override
+            .map(str::to_owned)
+            .or_else(|| values.get("user").map(|s| s.to_string()))
             .unwrap_or_else(|| {
                 std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
             });
-        let port = values
-            .get("port")
-            .unwrap_or(&"22")
-            .parse::<u16>()
-            .unwrap_or_default();
+        let port = port_override.unwrap_or_else(|| {
+            values
+                .get("port")
+                .unwrap_or(&"22")
+                .parse::<u16>()
+                .unwrap_or_default()
+        });
         if port == 0 {
             warnings.push("Port".into());
             blocked = true;
@@ -397,17 +412,11 @@ pub fn parse(path: &Path) -> Result<Vec<SshConfigEntry>, AppError> {
         let (name, is_jump) = names[i].clone();
         let mut row = if is_jump {
             let (host, user, port) = jump_parts(&name)?;
-            let mut row = config.resolve(host)?;
+            let mut row = config.resolve(host, user, port)?;
             row.alias = name.clone();
-            if let Some(user) = user {
-                row.username = user.to_owned();
-            }
-            if let Some(port) = port {
-                row.port = port;
-            }
             row
         } else {
-            config.resolve(&name)?
+            config.resolve(&name, None, None)?
         };
         let mut valid_jumps = Vec::with_capacity(row.jumps.len());
         let mut invalid_jump = false;
@@ -913,5 +922,32 @@ Host home-box
         assert_eq!(by_alias("prod-web").port, 2220);
         assert_eq!(by_alias("prod-db").username, "produser");
         assert_eq!(by_alias("prod-db").port, 2202);
+    }
+
+    #[test]
+    fn proxy_jump_overrides_expand_in_identity_file_and_include_escapes_base_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let bracketed = dir.path().join("ssh [work]");
+        fs::create_dir_all(&bracketed).unwrap();
+        fs::write(
+            bracketed.join("extra.conf"),
+            "Host app\n HostName 10.9.0.2\n ProxyJump deploy@bastion:2222\n",
+        )
+        .unwrap();
+        let config_path = bracketed.join("config");
+        fs::write(
+            &config_path,
+            "Include extra.conf\nHost bastion\n HostName 10.9.0.1\n User defaultuser\n Port 22\n IdentityFile /keys/%r-%p.key\n",
+        )
+        .unwrap();
+
+        let entries = parse(&config_path).unwrap();
+        let jump = entries
+            .iter()
+            .find(|e| e.alias == "deploy@bastion:2222")
+            .expect("jump entry should be synthesized");
+        assert_eq!(jump.username, "deploy");
+        assert_eq!(jump.port, 2222);
+        assert_eq!(jump.identity_files, vec!["/keys/deploy-2222.key"]);
     }
 }

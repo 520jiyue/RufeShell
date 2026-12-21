@@ -255,12 +255,7 @@ impl TransferManager {
 
         {
             let mut tasks = self.tasks.lock().expect("传输列表锁");
-            if matches!(
-                task.conflict_policy,
-                ConflictPolicy::Overwrite | ConflictPolicy::Resume
-            ) {
-                check_destination(&tasks, &task)?;
-            }
+            check_destination(&tasks, &task)?;
             tasks.insert(id.clone(), runtime.clone());
             self.order.lock().expect("传输顺序锁").push(id);
         }
@@ -549,18 +544,27 @@ async fn run_transfer(
         TransferDirection::Download => execute_download(&app, &sessions, &rt).await,
     };
 
+    let mut cleanup_part = None;
     match result {
         Ok(final_status) => {
             let mut guard = rt.task.lock().expect("传输任务锁");
-            guard.status =
-                if final_status == TransferStatus::Paused && rt.cancelled.load(Ordering::Relaxed) {
-                    TransferStatus::Cancelled
-                } else {
-                    final_status
-                };
+            let cancelled_during_pause =
+                final_status == TransferStatus::Paused && rt.cancelled.load(Ordering::Relaxed);
+            guard.status = if cancelled_during_pause {
+                TransferStatus::Cancelled
+            } else {
+                final_status
+            };
             guard.revision += 1;
             guard.speed_bps = 0;
             guard.eta_seconds = None;
+            if cancelled_during_pause && rt.has_partial.load(Ordering::Relaxed) {
+                cleanup_part = Some((
+                    guard.direction.clone(),
+                    guard.local_path.clone(),
+                    guard.remote_path.clone(),
+                ));
+            }
         }
         Err(err) => {
             if matches!(err, AppError::Sftp(_)) {
@@ -579,6 +583,20 @@ async fn run_transfer(
             guard.eta_seconds = None;
             if guard.status == TransferStatus::Failed {
                 guard.error = Some(err.to_string());
+            }
+        }
+    }
+    if let Some((direction, local_path, remote_path)) = cleanup_part {
+        match direction {
+            TransferDirection::Download => {
+                let _ = tokio::fs::remove_file(local_part_path(Path::new(&local_path))).await;
+            }
+            TransferDirection::Upload => {
+                if let Ok(sftp) = sessions.sftp_for(&snap.session_id).await {
+                    let _ = sftp
+                        .remove_file(&format!("{remote_path}{PART_SUFFIX}"))
+                        .await;
+                }
             }
         }
     }
@@ -1065,6 +1083,8 @@ mod tests {
         assert!(check_destination(&tasks, &task).is_ok());
         task.id = "second".into();
         task.session_id = "another session".into();
+        assert!(check_destination(&tasks, &task).is_err());
+        task.conflict_policy = ConflictPolicy::Rename;
         assert!(check_destination(&tasks, &task).is_err());
         active.cancel();
         assert!(check_destination(&tasks, &task).is_ok());

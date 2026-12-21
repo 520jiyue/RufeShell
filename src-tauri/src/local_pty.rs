@@ -485,7 +485,7 @@ mod platform {
         params: Option<&std::ffi::OsStr>,
         cwd: Option<&std::ffi::OsStr>,
         show_cmd: i32,
-    ) -> Result<Option<u32>, AppError> {
+    ) -> Result<Option<(RawHandleGuard, u32)>, AppError> {
         let verb_w = to_wide("runas");
         let file_w = to_wide(exe);
         let params_w = params.map(to_wide);
@@ -502,14 +502,14 @@ mod platform {
 
         let ok = unsafe { ShellExecuteExW(&mut info) };
         if ok != 0 {
-            let pid = if !info.hProcess.is_null() && info.hProcess != INVALID_HANDLE_VALUE {
+            let child = if !info.hProcess.is_null() && info.hProcess != INVALID_HANDLE_VALUE {
                 let proc_guard = RawHandleGuard(info.hProcess);
                 let pid = unsafe { GetProcessId(proc_guard.0) };
-                (pid != 0).then_some(pid)
+                (pid != 0).then_some((proc_guard, pid))
             } else {
                 None
             };
-            return Ok(pid);
+            return Ok(child);
         }
 
         let code = unsafe { GetLastError() };
@@ -1380,12 +1380,13 @@ mod platform {
         let params = format!("{BRIDGE_ARG} {bridge_id} {}", shell_kind_slug(kind));
         let cwd = std::env::var_os("USERPROFILE");
 
-        let expected_pid = shell_execute_runas(
+        let child_proc = shell_execute_runas(
             exe.as_os_str(),
             Some(std::ffi::OsStr::new(&params)),
             cwd.as_deref(),
             SW_HIDE,
         )?;
+        let expected_pid = child_proc.as_ref().map(|(_, pid)| *pid);
 
         let (out_file, peer_pid) = connect_pipe_with_timeout(
             out_guard,
@@ -1401,6 +1402,7 @@ mod platform {
             Duration::from_secs(6),
             Some(peer_pid),
         )?;
+        drop(child_proc);
 
         spawn_bridge_reader(id, out_file, events.clone());
         Ok(LocalPtySession::Bridge(BridgeSession {

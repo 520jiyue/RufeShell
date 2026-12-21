@@ -9,13 +9,16 @@ use russh::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::{copy_bidirectional, AsyncRead, AsyncWrite},
-    sync::watch,
+    sync::{watch, Semaphore},
     time::timeout,
 };
+
+const MAX_AGENT_CHANNELS: usize = 32;
 
 type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 pub(super) type Grant = watch::Sender<Access>;
@@ -24,7 +27,7 @@ pub(super) type Permission = watch::Receiver<Access>;
 #[derive(Clone)]
 pub(super) enum Access {
     Pending,
-    Active(AgentSessionBinding, PathBuf),
+    Active(AgentSessionBinding, PathBuf, Arc<Semaphore>),
     Revoked,
 }
 
@@ -99,7 +102,7 @@ pub(super) async fn request(
         if !matches!(access, Access::Pending) {
             return false;
         }
-        *access = Access::Active(binding.clone(), path);
+        *access = Access::Active(binding.clone(), path, Arc::new(Semaphore::new(MAX_AGENT_CHANNELS)));
         true
     }) {
         return Err(AppError::ConnectionCancelled);
@@ -130,13 +133,18 @@ pub(super) async fn accept(
             .await;
         return;
     };
-    let Access::Active(binding, path) = permission.borrow_and_update().clone() else {
+    let Access::Active(binding, path, channels) = permission.borrow_and_update().clone() else {
         reply
             .reject(ChannelOpenFailure::AdministrativelyProhibited)
             .await;
         return;
     };
+    let Ok(permit) = channels.try_acquire_owned() else {
+        reply.reject(ChannelOpenFailure::ResourceShortage).await;
+        return;
+    };
     tokio::spawn(async move {
+        let _permit = permit;
         let agent = tokio::select! {
             biased;
             _ = permission.changed() => {

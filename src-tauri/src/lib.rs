@@ -252,6 +252,16 @@ fn validate_connection_meta(
         .connection_meta
         .insert(profile.id.clone(), meta.clone());
     route_profiles(&profile.id, &profiles, &preview_wb)?;
+    let mut visited = std::collections::HashSet::from([profile.id.clone()]);
+    let mut queue = std::collections::VecDeque::from([profile.id.clone()]);
+    while let Some(target_id) = queue.pop_front() {
+        for (dep_id, dep_meta) in &preview_wb.connection_meta {
+            if dep_meta.jump_profile_ids.contains(&target_id) && visited.insert(dep_id.clone()) {
+                route_profiles(dep_id, &profiles, &preview_wb)?;
+                queue.push_back(dep_id.clone());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -465,20 +475,48 @@ fn duplicate_connection(
     state: State<'_, AppState>,
 ) -> Result<ConnectionProfile, AppError> {
     let source = state.store.get(&id)?;
+    let original_wb = state.workbench.load()?;
     let mut copy = source.clone();
     copy.id = uuid::Uuid::new_v4().to_string();
     copy.name = format!("{} (副本)", source.name);
     copy.updated_at = chrono::Utc::now().timestamp();
+    let proxy_cred_id = format!("proxy:{}", copy.id);
+
+    let mut copied_proxy = false;
+    let mut saved_wb = false;
+    let rollback = |copied_proxy: bool, saved_wb: bool| {
+        if saved_wb {
+            let _ = state.workbench.save(original_wb.clone());
+        }
+        if copied_proxy {
+            let _ = credentials::delete(&proxy_cred_id);
+        }
+        let _ = credentials::delete(&copy.id);
+    };
+
     credentials::copy(&source.id, &copy.id)?;
-    state.store.upsert(copy.clone())?;
-    let mut wb = state.workbench.load()?;
-    if let Some(mut meta) = wb.connection_meta.get(&source.id).cloned() {
+
+    if let Some(mut meta) = original_wb.connection_meta.get(&source.id).cloned() {
         meta.agent_forward = false;
         if meta.proxy.is_some() {
-            credentials::copy(&format!("proxy:{}", source.id), &format!("proxy:{}", copy.id))?;
+            if let Err(err) = credentials::copy(&format!("proxy:{}", source.id), &proxy_cred_id) {
+                rollback(copied_proxy, saved_wb);
+                return Err(err);
+            }
+            copied_proxy = true;
         }
-        wb.connection_meta.insert(copy.id.clone(), meta);
-        state.workbench.save(wb)?;
+        let mut next_wb = original_wb.clone();
+        next_wb.connection_meta.insert(copy.id.clone(), meta);
+        if let Err(err) = state.workbench.save(next_wb) {
+            rollback(copied_proxy, saved_wb);
+            return Err(err);
+        }
+        saved_wb = true;
+    }
+
+    if let Err(err) = state.store.upsert(copy.clone()) {
+        rollback(copied_proxy, saved_wb);
+        return Err(err);
     }
     Ok(copy)
 }

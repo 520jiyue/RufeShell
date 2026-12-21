@@ -226,38 +226,9 @@ export function switchView(view: "terminal" | "files"): void {
   });
 }
 
-export function activateSession(id: string): void {
-  const session = state.sessions.get(id);
-  if (!session) return;
-
-  state.activeId = id;
-  $("#welcome").classList.add("hidden");
-  $("#session-view").classList.remove("hidden");
-
-  for (const item of state.sessions.values()) {
-    item.element.classList.toggle("hidden", item.id !== id);
-    item.fileElement.classList.toggle("hidden", item.id !== id);
-  }
-
+function updateSessionAddress(session: Session): void {
   const isLocal = session.kind === "local";
-  const opsEnabled = supportsOps(session);
-  const linuxOps = supportsLinuxOps(session);
-  const hasSftp = supportsSftp(session);
   const wsl = isWslSession(session);
-  $("#session-mode-switcher").classList.toggle("hidden", !opsEnabled);
-  document
-    .querySelector<HTMLButtonElement>('[data-session-mode="dual"]')
-    ?.classList.toggle("hidden", !hasSftp);
-  $("#panel-toggles-group").classList.toggle("hidden", !linuxOps);
-  $("#toggle-files").classList.toggle("hidden", !hasSftp);
-  $("#metrics-panel").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
-  $("#metrics-resizer").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
-  $("#files-panel").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
-  $("#files-resizer").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
-
-  $("#metrics-content").replaceWith(session.metricsElement);
-  $<HTMLInputElement>("#remote-path").value = session.path || "/";
-  $("#session-title").textContent = session.profile.name;
   const hostTarget = isLocal
     ? wsl
       ? session.wslDistro
@@ -274,6 +245,51 @@ export function activateSession(id: string): void {
           : t("session.localWslAddress")
         : t(session.localElevated ? "session.localElevatedAddress" : "session.localAddress")
       : hostTarget;
+}
+
+function isTerminalReply(data: string): boolean {
+  if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~") || /[\r\n]/.test(data)) {
+    return false;
+  }
+  // Focus reports, CPR, DA/DSR/DECRPM, OSC color replies, and DCS responses from xterm.
+  return (
+    /^\x1b\[(?:I|O|\??\d+(?:;\d+)*[Rn]|[?>=]?\d+(?:;\d+)*c|\?\d+;\d+\$y|\d+;\d+;\d+t)$/.test(data) ||
+    /^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)$/.test(data) ||
+    /^\x1bP[^\x1b]*\x1b\\$/.test(data)
+  );
+}
+
+export function activateSession(id: string): void {
+  const session = state.sessions.get(id);
+  if (!session) return;
+
+  state.activeId = id;
+  $("#welcome").classList.add("hidden");
+  $("#session-view").classList.remove("hidden");
+
+  for (const item of state.sessions.values()) {
+    item.element.classList.toggle("hidden", item.id !== id);
+    item.fileElement.classList.toggle("hidden", item.id !== id);
+  }
+
+  const opsEnabled = supportsOps(session);
+  const linuxOps = supportsLinuxOps(session);
+  const hasSftp = supportsSftp(session);
+  $("#session-mode-switcher").classList.toggle("hidden", !opsEnabled);
+  document
+    .querySelector<HTMLButtonElement>('[data-session-mode="dual"]')
+    ?.classList.toggle("hidden", !hasSftp);
+  $("#panel-toggles-group").classList.toggle("hidden", !linuxOps);
+  $("#toggle-files").classList.toggle("hidden", !hasSftp);
+  $("#metrics-panel").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
+  $("#metrics-resizer").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
+  $("#files-panel").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
+  $("#files-resizer").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
+
+  $("#metrics-content").replaceWith(session.metricsElement);
+  $<HTMLInputElement>("#remote-path").value = session.path || "/";
+  $("#session-title").textContent = session.profile.name;
+  updateSessionAddress(session);
   updateSessionBadge(session.status);
   updateReconnectUI(session);
 
@@ -305,7 +321,7 @@ function attachTerminalInteractions(session: Session): void {
   terminal.onData(data => {
     const fromKey = keyData === data;
     keyData = undefined;
-    if (!fromKey && data.startsWith("\x1b") && !data.startsWith("\x1b[200~")) {
+    if (!fromKey && isTerminalReply(data)) {
       if (session.status === "connected") void sendTerminalReply(session, data).catch(error => notify(friendlyError(error), true));
       return;
     }
@@ -797,9 +813,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
     const active = getActiveSession();
     if (active) {
       updateSessionBadge(active.status);
-      if (active.kind === "local") {
-        $("#session-address").textContent = t("session.localAddress");
-      }
+      updateSessionAddress(active);
       setGlobalStatus(
         active.status === "connected"
           ? t("common.connected")
