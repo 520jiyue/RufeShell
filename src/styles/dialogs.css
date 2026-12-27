@@ -165,6 +165,15 @@ dialog textarea {
   gap: 8px;
 }
 
+.settings-broadcast-row {
+  align-items: end;
+}
+
+.settings-timeout-option {
+  min-height: 36px;
+  white-space: nowrap;
+}
+
 .check-pill {
   display: inline-flex;
   flex-direction: row;

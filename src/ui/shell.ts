@@ -599,6 +599,10 @@ export function mountShell(): void {
           <label class="host-field"><span data-i18n="settings.localPrivilege">本地终端权限</span><select id="setting-local-privilege"></select></label>
         </div>
         <p id="settings-priv-note" class="settings-priv-note hidden"></p>
+        <div class="form-row settings-broadcast-row">
+          <label class="host-field"><span data-i18n="settings.broadcastIdle">群发空闲停止（分钟）</span><input id="setting-broadcast-idle" type="number" min="1" max="60" step="1" /></label>
+          <label class="check-pill settings-timeout-option"><input id="setting-broadcast-idle-off" type="checkbox" /><span data-i18n="settings.broadcastIdleOff">关闭群发空闲自动停止</span></label>
+        </div>
         <div class="settings-toggles">
           <label class="check-pill"><input id="setting-auto-reconnect" type="checkbox" /><span data-i18n="settings.autoReconnect">网络波动断开时自动重连（保留终端输出）</span></label>
           <label class="check-pill"><input id="setting-copy-on-select" type="checkbox" /><span data-i18n="settings.copyOnSelect">选中终端文本自动复制到剪贴板</span></label>

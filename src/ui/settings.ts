@@ -1,4 +1,8 @@
 import { api } from "../api.ts";
+import {
+  DEFAULT_BROADCAST_IDLE_MINUTES,
+  normalizeBroadcastIdleMinutes,
+} from "../broadcastSettings.ts";
 import { LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
 import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
 import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, resolveFontPresetValue, TERMINAL_THEMES } from "../themes.ts";
@@ -8,6 +12,7 @@ import { syncLocalAdminToggle } from "./connections.ts";
 import { fetchAndRenderMetrics, restartAllMetricsTimers } from "./metrics.ts";
 import { applySettingsToAllTerminals } from "./terminalTools.ts";
 import { openUpdaterDialog } from "./updater.ts";
+import { refreshBroadcastTimeout } from "./broadcast.ts";
 
 let themeBeforeOpen = "";
 let languageBeforeOpen = "";
@@ -95,6 +100,12 @@ export function openSettingsDialog(): void {
   $<HTMLInputElement>("#setting-edit-backup").checked = s.create_backup_on_edit;
   $<HTMLInputElement>("#setting-transfer-checksum").checked = s.verify_transfer_checksum;
   $<HTMLInputElement>("#setting-auto-updates").checked = s.auto_check_updates ?? true;
+  const idleMinutes = normalizeBroadcastIdleMinutes(s.broadcast_idle_minutes);
+  $<HTMLInputElement>("#setting-broadcast-idle").value = String(
+    idleMinutes ?? DEFAULT_BROADCAST_IDLE_MINUTES,
+  );
+  $<HTMLInputElement>("#setting-broadcast-idle").disabled = idleMinutes === null;
+  $<HTMLInputElement>("#setting-broadcast-idle-off").checked = idleMinutes === null;
 
   $<HTMLDialogElement>("#settings-dialog").showModal();
 }
@@ -140,6 +151,8 @@ export function initSettingsUI(): void {
   const metricsDialog = $<HTMLDialogElement>("#metrics-settings-dialog");
   const themeSelect = $<HTMLSelectElement>("#setting-theme");
   const languageSelect = $<HTMLSelectElement>("#setting-language");
+  const idleInput = $<HTMLInputElement>("#setting-broadcast-idle");
+  const idleOff = $<HTMLInputElement>("#setting-broadcast-idle-off");
 
   themeSelect.addEventListener("change", () => {
     applyAppTheme(themeSelect.value);
@@ -147,6 +160,12 @@ export function initSettingsUI(): void {
 
   languageSelect.addEventListener("change", () => {
     setLanguage(languageSelect.value, true);
+  });
+  idleOff.addEventListener("change", () => {
+    idleInput.disabled = idleOff.checked;
+    if (!idleOff.checked && !idleInput.value) {
+      idleInput.value = String(DEFAULT_BROADCAST_IDLE_MINUTES);
+    }
   });
 
   onLanguageChange(() => {
@@ -186,6 +205,9 @@ export function initSettingsUI(): void {
       create_backup_on_edit: $<HTMLInputElement>("#setting-edit-backup").checked,
       verify_transfer_checksum: $<HTMLInputElement>("#setting-transfer-checksum").checked,
       auto_check_updates: $<HTMLInputElement>("#setting-auto-updates").checked,
+      broadcast_idle_minutes: idleOff.checked
+        ? null
+        : normalizeBroadcastIdleMinutes(idleInput.value),
     };
 
     themeBeforeOpen = state.workbench.settings.theme;
@@ -194,6 +216,7 @@ export function initSettingsUI(): void {
     void api.syncTrayLanguage(nextLang).catch(() => undefined);
     syncLocalAdminToggle();
     applySettingsToAllTerminals();
+    refreshBroadcastTimeout();
     void persistWorkbenchState();
     dialog.close();
     notify(t("settings.saved"));

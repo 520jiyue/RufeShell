@@ -372,6 +372,7 @@ pub struct TerminalSettings {
     pub verify_transfer_checksum: bool,
     pub alert_rules: Vec<AlertRule>,
     pub layout: WorkbenchLayoutSettings,
+    pub broadcast_idle_minutes: Option<u16>,
 }
 
 impl Default for TerminalSettings {
@@ -421,6 +422,7 @@ impl Default for TerminalSettings {
                 },
             ],
             layout: WorkbenchLayoutSettings::default(),
+            broadcast_idle_minutes: Some(5),
         }
     }
 }

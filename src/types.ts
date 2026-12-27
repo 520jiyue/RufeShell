@@ -189,6 +189,7 @@ export interface TerminalSettings {
   verify_transfer_checksum: boolean;
   alert_rules: AlertRule[];
   layout: WorkbenchLayoutSettings;
+  broadcast_idle_minutes: number | null;
 }
 
 export interface WorkbenchState {
