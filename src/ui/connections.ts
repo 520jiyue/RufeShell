@@ -26,6 +26,7 @@ import type {
 import { $, escapeHtml, notify } from "../utils.ts";
 import { openConnectionDialog } from "./dialogs.ts";
 import { recordSidebarState } from "./layout.ts";
+import { setSelectValue } from "./selects.ts";
 import { connectSsh } from "./sshAuth.ts";
 import { createSession, openLocalTerminalSession } from "./sessions.ts";
 
@@ -219,10 +220,10 @@ export function renderConnections(): void {
     prevFilter === "favorites" ||
     (prevFilter.startsWith("group:") && groups.includes(prevFilter.slice(6)))
   ) {
-    groupSelect.value = prevFilter;
+    setSelectValue(groupSelect, prevFilter);
   } else {
     state.connectionGroupFilter = "all";
-    groupSelect.value = "all";
+    setSelectValue(groupSelect, "all");
   }
 
   const query = state.connectionFilter.trim().toLowerCase();

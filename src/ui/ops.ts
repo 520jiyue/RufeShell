@@ -25,6 +25,7 @@ import type {
   SystemdUnit,
 } from "../types.ts";
 import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
+import { setSelectValue } from "./selects.ts";
 
 let cachedPorts: ListeningPort[] = [];
 let cachedProcesses: ProcessDetail[] = [];
@@ -58,7 +59,7 @@ function renderWslDistroOptions(session: Session): void {
       name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`,
     ),
   ].join("");
-  select.value = current && distros.includes(current) ? current : "";
+  setSelectValue(select, current && distros.includes(current) ? current : "");
 }
 
 async function syncWslDistroSelector(session: Session): Promise<void> {
