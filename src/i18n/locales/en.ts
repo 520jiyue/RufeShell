@@ -82,6 +82,7 @@ export const en = {
   "sidebar.sortAria": "Sort order",
   "sidebar.allGroups": "All Groups",
   "sidebar.onlyFavorites": "★ Favorites",
+  "sidebar.favoriteState": "Favorite",
   "sidebar.sortFavorite": "Favorites First",
   "sidebar.sortName": "By Name",
   "sidebar.sortGroup": "By Group",

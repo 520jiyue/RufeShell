@@ -171,6 +171,32 @@ function sortConnections(profiles: Connection[]): Connection[] {
   });
 }
 
+let visibleActionsCard: HTMLElement | null = null;
+let hoveredActionsCard: HTMLElement | null = null;
+let lastInputWasKeyboard = false;
+
+function hideConnectionActions(): void {
+  visibleActionsCard?.classList.remove("actions-visible");
+  visibleActionsCard = null;
+}
+
+function showConnectionActions(card: HTMLElement | null): void {
+  if (!card || !card.isConnected) {
+    hideConnectionActions();
+    return;
+  }
+  if (visibleActionsCard === card) return;
+  hideConnectionActions();
+  visibleActionsCard = card;
+  card.classList.add("actions-visible");
+}
+
+function dismissConnectionActions(card: HTMLElement): void {
+  if (hoveredActionsCard === card) hoveredActionsCard = null;
+  hideConnectionActions();
+  card.querySelector<HTMLButtonElement>(".connection-open")?.focus({ preventScroll: true });
+}
+
 function renderWelcomeRecents(): void {
   const container = $("#welcome-recents");
   const profiles = sortConnections([...state.connections.values()]).slice(0, 4);
@@ -207,6 +233,8 @@ function renderWelcomeRecents(): void {
 }
 
 export function renderConnections(): void {
+  hideConnectionActions();
+  hoveredActionsCard = null;
   renderWelcomeRecents();
 
   const groupSelect = $<HTMLSelectElement>("#connection-group-filter");
@@ -274,7 +302,10 @@ export function renderConnections(): void {
             <span class="server-icon">${icon("server")}${badge}</span>
             <span class="connection-copy">
               <span class="connection-title-row">
-                <strong>${escapeHtml(profile.name)}</strong>
+                <span class="connection-title-main">
+                  <strong>${escapeHtml(profile.name)}</strong>
+                  ${meta.favorite ? `<span class="connection-favorite-mark" title="${escapeHtml(t("sidebar.favoriteState"))}" aria-label="${escapeHtml(t("sidebar.favoriteState"))}">${icon("star")}</span>` : ""}
+                </span>
                 <span class="connection-auth-tag">${authTag}</span>
               </span>
               <small>${escapeHtml(profile.username)}@${escapeHtml(profile.host)}:${profile.port}</small>
@@ -408,6 +439,56 @@ export function initConnections(): void {
   $("#welcome-add").addEventListener("click", () => openConnectionDialog());
   $("#toggle-sidebar").addEventListener("click", toggleSidebar);
 
+  document.addEventListener(
+    "keydown",
+    () => {
+      lastInputWasKeyboard = true;
+    },
+    true,
+  );
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      lastInputWasKeyboard = false;
+    },
+    true,
+  );
+  const connectionList = $("#connection-list");
+  connectionList.addEventListener("pointermove", event => {
+    if ((event as PointerEvent).pointerType === "touch") return;
+    const card = (event.target as Element | null)?.closest<HTMLElement>(".connection-card") ?? null;
+    hoveredActionsCard = card;
+    showConnectionActions(card);
+  });
+  connectionList.addEventListener("pointerleave", () => {
+    hoveredActionsCard = null;
+    hideConnectionActions();
+  });
+  connectionList.addEventListener("focusin", event => {
+    if (!lastInputWasKeyboard) return;
+    const card = (event.target as Element | null)?.closest<HTMLElement>(".connection-card");
+    showConnectionActions(card ?? null);
+  });
+  connectionList.addEventListener("focusout", event => {
+    const card = (event.target as Element | null)?.closest<HTMLElement>(".connection-card");
+    if (!card) return;
+    const nextFocus = (event as FocusEvent).relatedTarget;
+    window.setTimeout(() => {
+      const current = visibleActionsCard;
+      if (!current) return;
+      if (current === card && nextFocus instanceof Node && card.contains(nextFocus)) return;
+      if (current === hoveredActionsCard) return;
+      const active = document.activeElement;
+      if (active instanceof Node && current.contains(active)) return;
+      hideConnectionActions();
+    }, 0);
+  });
+  connectionList.addEventListener("scroll", hideConnectionActions, true);
+  window.addEventListener("blur", () => {
+    hoveredActionsCard = null;
+    hideConnectionActions();
+  });
+
   $("#local-admin-toggle").addEventListener("click", () => {
     if (state.isElevated) {
       if (state.canDeelevate) {
@@ -509,6 +590,9 @@ export function initConnections(): void {
 
   $("#connection-list").addEventListener("click", async event => {
     const target = event.target as HTMLElement;
+    const actionButton = target.closest<HTMLButtonElement>(".connection-card-actions button");
+    const actionCard = actionButton?.closest<HTMLElement>(".connection-card");
+    if (actionCard) dismissConnectionActions(actionCard);
 
     const favBtn = target.closest<HTMLButtonElement>("[data-fav]");
     if (favBtn) {

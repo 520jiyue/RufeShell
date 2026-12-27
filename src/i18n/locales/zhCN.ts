@@ -80,6 +80,7 @@ export const zhCN = {
   "sidebar.sortAria": "排序方式",
   "sidebar.allGroups": "全部分组",
   "sidebar.onlyFavorites": "★ 仅收藏",
+  "sidebar.favoriteState": "已收藏",
   "sidebar.sortFavorite": "收藏优先",
   "sidebar.sortName": "按名称",
   "sidebar.sortGroup": "按分组",
