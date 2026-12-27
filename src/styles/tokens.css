@@ -9,6 +9,9 @@
   --font-size-lg: 18px;
   --font-size-xl: 20px;
   --font-size-2xl: 30px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring-color: var(--accent-bright);
 
   /* Default Dark Theme: Obsidian Emerald */
   --bg-canvas: #090d0f;
@@ -352,6 +355,70 @@ button:disabled {
   opacity: 0.5;
 }
 
+button:focus-visible,
+a[href]:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+.sidebar-resizer:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background-color: var(--bg-input);
+  background-position: center;
+  background-repeat: no-repeat;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--accent-border);
+}
+
+input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230b1220' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.5 8.2 2.8 2.8 6.2-6.1'/%3E%3C/svg%3E");
+  background-size: 12px 12px;
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background-image: radial-gradient(circle, var(--accent) 0 4px, transparent 4.5px);
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
 select:not(.ui-select-native) {
   appearance: none !important;
   min-height: 32px;
@@ -548,11 +615,17 @@ svg {
   opacity: 0.65;
 }
 
-.ui-select-trigger:focus-visible,
 .ui-select-trigger.is-open {
   outline: none;
   border-color: var(--accent-border);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ui-select-trigger:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border-color: var(--accent-border);
+  box-shadow: none;
 }
 
 .ui-select-value {
@@ -617,8 +690,12 @@ svg {
 
 .ui-select-option:hover,
 .ui-select-option:focus-visible {
-  outline: none;
   background: var(--bg-card-hover);
+}
+
+.ui-select-option:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(-1 * (var(--focus-ring-width) + var(--focus-ring-offset)));
 }
 
 .ui-select-option.is-selected {
