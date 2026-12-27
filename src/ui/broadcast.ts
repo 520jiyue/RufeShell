@@ -190,7 +190,7 @@ export function initBroadcastInput(): void {
   button.id = "quick-broadcast-settings";
   button.type = "button";
   button.className = "icon-button";
-  button.innerHTML = icon("keyboard");
+  button.innerHTML = icon("broadcast");
   $("#quick-history-open").before(button);
   const bar = document.createElement("div");
   bar.id = "broadcast-bar";
