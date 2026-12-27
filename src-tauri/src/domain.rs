@@ -321,7 +321,7 @@ impl Default for AlertRule {
 }
 
 pub const DEFAULT_FONT_FAMILY: &str =
-    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", ui-monospace, monospace";
+    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", \"Microsoft YaHei UI\", \"PingFang SC\", \"Noto Sans CJK SC\", ui-monospace, monospace";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

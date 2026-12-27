@@ -463,7 +463,7 @@ function renderForwardsList(): void {
           <div class="ops-table-row fwd-cols">
             <span class="state-pill ${rule.active ? "active" : "inactive"}">${escapeHtml(kindLabel)}</span>
             <span class="mono">${escapeHtml(routeText)}</span>
-            <span class="mono">${escapeHtml(t("ops.fwdConns", { count: rule.active_connections }))} · ↑${formatBytes(rule.bytes_sent)} ↓${formatBytes(rule.bytes_received)}</span>
+            <span class="ops-fwd-meta">${escapeHtml(t("ops.fwdConns", { count: rule.active_connections }))} · ↑${formatBytes(rule.bytes_sent)} ↓${formatBytes(rule.bytes_received)}</span>
             <div class="ops-row-actions">
               ${
                 rule.active

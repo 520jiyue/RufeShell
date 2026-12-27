@@ -1607,9 +1607,10 @@
 }
 
 .ops-chart-head strong {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--font-size-sm);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
 
@@ -1947,6 +1948,11 @@
   grid-template-columns: 126px 1fr 220px 130px;
 }
 
+.ops-fwd-meta {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
 .ops-cmd-cell,
 .muted-block {
   overflow: hidden;
@@ -1977,7 +1983,7 @@
   padding: 2px 7px;
   border-radius: 999px;
   font-size: var(--font-size-xs);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text-secondary);

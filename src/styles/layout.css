@@ -904,7 +904,7 @@
   background: var(--bg-card);
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 

@@ -208,14 +208,15 @@ export const TERMINAL_THEMES: TerminalThemeOption[] = [
   },
 ];
 
-const MONO_FALLBACK = '"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace';
+const CJK_MONO_FALLBACK = '"Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"';
+const MONO_FALLBACK = `"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", ${CJK_MONO_FALLBACK}, ui-monospace, monospace`;
 
 export const FONT_PRESETS = [
   { label: "Cascadia Mono", labelKey: null, value: `"Cascadia Mono", ${MONO_FALLBACK}` },
-  { label: "Consolas", labelKey: null, value: `Consolas, "SF Mono", Menlo, "Courier New", monospace` },
+  { label: "Consolas", labelKey: null, value: `Consolas, "SF Mono", Menlo, "Courier New", ${CJK_MONO_FALLBACK}, monospace` },
   { label: "JetBrains Mono", labelKey: null, value: `"JetBrains Mono", "Cascadia Mono", ${MONO_FALLBACK}` },
   { label: "Fira Code", labelKey: null, value: `"Fira Code", "Cascadia Mono", ${MONO_FALLBACK}` },
-  { label: "", labelKey: "font.systemMono" as TranslationKey, value: "ui-monospace, monospace" },
+  { label: "", labelKey: "font.systemMono" as TranslationKey, value: `ui-monospace, ${CJK_MONO_FALLBACK}, monospace` },
 ];
 
 export const DEFAULT_TERMINAL_FONT = FONT_PRESETS[0].value;
