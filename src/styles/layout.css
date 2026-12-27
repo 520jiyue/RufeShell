@@ -146,13 +146,44 @@
 }
 
 .workspace {
+  position: relative;
   display: grid;
-  grid-template-columns: 252px 1fr;
+  grid-template-columns: var(--sidebar-width, 252px) 1fr;
   min-height: 0;
 }
 
 .app-shell.sidebar-collapsed .workspace {
   grid-template-columns: 0px 1fr;
+}
+
+.sidebar-resizer {
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-width, 252px) - 3px);
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:active::after {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.app-shell.sidebar-collapsed .sidebar-resizer {
+  display: none;
 }
 
 .sidebar {

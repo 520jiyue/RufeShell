@@ -40,6 +40,8 @@ export const en = {
   "titlebar.collapseSidebar": "Collapse Sidebar (Ctrl+B)",
   "titlebar.expandSidebar": "Expand Sidebar (Ctrl+B)",
   "titlebar.toggleSidebarAria": "Toggle Sidebar",
+  "layout.resizeSidebarTitle": "Drag to resize the server sidebar",
+  "layout.resizeSidebarAria": "Resize server sidebar",
   "titlebar.history": "History",
   "titlebar.historyTitle": "Command History (Ctrl+H)",
   "titlebar.snippets": "Snippets",

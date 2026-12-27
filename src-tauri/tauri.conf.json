@@ -19,6 +19,7 @@
       "minHeight": 680,
       "decorations": false,
       "shadow": false,
+      "visible": false,
       "backgroundColor": "#090d0f"
     }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }

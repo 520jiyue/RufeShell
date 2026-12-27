@@ -9,6 +9,7 @@ import {
 } from "../state.ts";
 import type { Session, SystemMetrics } from "../types.ts";
 import { $, attachHorizontalResizer, escapeHtml, formatBytes, formatUptime, notify } from "../utils.ts";
+import { recordPanelVisibility, recordPanelWidth } from "./layout.ts";
 import { refreshTrendsIfVisible } from "./ops.ts";
 
 let sparklineUid = 0;
@@ -473,6 +474,7 @@ export function initMetricsPanel(): void {
     resizer.classList.toggle("hidden", hidden);
     toggleBtn.classList.toggle("active", !hidden);
     toggleBtn.title = t(hidden ? "session.showMetrics" : "session.hideMetrics");
+    recordPanelVisibility("metrics", !hidden);
     if (session) {
       if (!hidden && session.status === "connected" && supportsLinuxOps(session)) {
         void fetchAndRenderMetrics(session);
@@ -490,6 +492,9 @@ export function initMetricsPanel(): void {
     getAvailableWidth: () =>
       $("#session-workspace").clientWidth -
       ($("#files-panel").classList.contains("hidden") ? 0 : $("#files-panel").clientWidth),
-    onFinish: () => getActiveSession()?.fit.fit(),
+    onFinish: () => {
+      recordPanelWidth("metrics");
+      getActiveSession()?.fit.fit();
+    },
   });
 }

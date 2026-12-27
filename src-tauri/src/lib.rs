@@ -10,6 +10,7 @@ pub mod sessions;
 mod single_instance;
 mod store;
 mod transfers;
+mod window_state;
 
 use std::sync::Arc;
 
@@ -33,6 +34,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use transfers::TransferManager;
+use window_state::WindowStateManager;
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -154,6 +156,16 @@ fn restore_main_window(app: &AppHandle) {
     }
 }
 
+fn persist_window_state(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(manager) = app.try_state::<WindowStateManager>() else {
+        return;
+    };
+    let _ = manager.capture_and_save(&window);
+}
+
 fn setup_system_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
     let (show_label, quit_label) = tray_menu_labels(language);
     let show_item = MenuItem::with_id(app, "tray-show", show_label, true, None::<&str>)?;
@@ -166,7 +178,10 @@ fn setup_system_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => restore_main_window(app),
-            "tray-quit" => app.exit(0),
+            "tray-quit" => {
+                persist_window_state(app);
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -1192,6 +1207,7 @@ fn relaunch_with_guard(
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(120));
+        persist_window_state(&app);
         app.exit(0);
     });
     Ok(())
@@ -1222,6 +1238,7 @@ fn hide_to_tray(app: AppHandle) {
 
 #[tauri::command]
 fn exit_app(app: AppHandle) {
+    persist_window_state(&app);
     app.exit(0);
 }
 
@@ -1942,6 +1959,7 @@ pub fn run() {
     let data_dir = dirs_data();
     let store = Store::open(data_dir.clone()).expect("无法初始化本地连接数据库");
     let workbench = WorkbenchStore::open(data_dir.clone()).expect("无法初始化工作台配置数据库");
+    let window_state = WindowStateManager::open(data_dir.clone());
     let host_keys = HostKeyStore::open(data_dir).expect("无法初始化主机密钥数据库");
     let initial_language = workbench
         .load()
@@ -1951,16 +1969,27 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(window_state.clone())
         .setup(move |app| {
             #[cfg(target_os = "windows")]
             hide_frameless_window_border(app);
+            if let Some(window) = app.get_webview_window("main") {
+                window_state.restore(&window);
+                let _ = window.show();
+                window_state.schedule_save(&window);
+            }
             single_instance::register_wake_handler(app.handle());
             setup_system_tray(app, &initial_language)?;
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
+                let manager = window.app_handle().state::<WindowStateManager>();
+                if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                    manager.schedule_save(window);
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = manager.capture_and_save(window);
                     let close_action = window
                         .app_handle()
                         .state::<AppState>()

@@ -226,6 +226,8 @@ mod tests {
         let mut state = store.load().unwrap();
         state.settings.font_size = 16;
         state.settings.theme = "dracula".into();
+        state.settings.layout.sidebar_width = 312;
+        state.settings.layout.files_visible = false;
         state.history.push(crate::domain::HistoryEntry {
             id: "h1".into(),
             command: "uname -a".into(),
@@ -239,7 +241,21 @@ mod tests {
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.settings.font_size, 16);
         assert_eq!(reloaded.settings.theme, "dracula");
+        assert_eq!(reloaded.settings.layout.sidebar_width, 312);
+        assert!(!reloaded.settings.layout.files_visible);
         assert_eq!(reloaded.history.len(), 1);
         assert_eq!(reloaded.history[0].command, "uname -a");
+    }
+
+    #[test]
+    fn legacy_workbench_state_uses_layout_defaults() {
+        let state: crate::domain::WorkbenchState =
+            serde_json::from_str(r#"{"schema_version":1,"settings":{"font_size":15}}"#).unwrap();
+        assert_eq!(state.settings.layout.sidebar_width, 252);
+        assert_eq!(state.settings.layout.metrics_width, 256);
+        assert_eq!(state.settings.layout.files_width, 320);
+        assert!(!state.settings.layout.sidebar_collapsed);
+        assert!(state.settings.layout.metrics_visible);
+        assert!(state.settings.layout.files_visible);
     }
 }

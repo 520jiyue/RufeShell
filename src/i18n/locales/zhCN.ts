@@ -38,6 +38,8 @@ export const zhCN = {
   "titlebar.collapseSidebar": "收起连接栏 (Ctrl+B)",
   "titlebar.expandSidebar": "展开连接栏 (Ctrl+B)",
   "titlebar.toggleSidebarAria": "切换连接栏",
+  "layout.resizeSidebarTitle": "拖动调整服务器侧栏宽度",
+  "layout.resizeSidebarAria": "调整服务器侧栏宽度",
   "titlebar.history": "历史指令",
   "titlebar.historyTitle": "历史指令记录 (Ctrl+H)",
   "titlebar.snippets": "常用命令",

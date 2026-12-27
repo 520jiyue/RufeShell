@@ -25,6 +25,7 @@ import type {
 } from "../types.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
 import { openConnectionDialog } from "./dialogs.ts";
+import { recordSidebarState } from "./layout.ts";
 import { connectSsh } from "./sshAuth.ts";
 import { createSession, openLocalTerminalSession } from "./sessions.ts";
 
@@ -315,6 +316,7 @@ export function toggleSidebar(): void {
   const toggleBtn = $<HTMLButtonElement>("#toggle-sidebar");
   toggleBtn.classList.toggle("active", !state.sidebarCollapsed);
   toggleBtn.title = t(state.sidebarCollapsed ? "titlebar.expandSidebar" : "titlebar.collapseSidebar");
+  recordSidebarState();
 
   const session = getActiveSession();
   if (session) {

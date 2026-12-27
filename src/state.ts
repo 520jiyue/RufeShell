@@ -1,5 +1,6 @@
 import { api } from "./api.ts";
 import { setLanguage } from "./i18n/index.ts";
+import { defaultLayoutSettings, normalizeLayoutSettings } from "./layoutSettings.ts";
 import { applyAppTheme, DEFAULT_TERMINAL_FONT, resolveFontPresetValue } from "./themes.ts";
 import type {
   AlertLogEntry,
@@ -77,6 +78,7 @@ export function defaultSettings(): TerminalSettings {
     create_backup_on_edit: true,
     verify_transfer_checksum: true,
     alert_rules: defaultAlertRules(),
+    layout: defaultLayoutSettings(),
   };
 }
 
@@ -257,6 +259,7 @@ export async function loadWorkbenchState(): Promise<void> {
           loaded.settings?.alert_rules && loaded.settings.alert_rules.length > 0
             ? loaded.settings.alert_rules
             : defaults.alert_rules,
+        layout: normalizeLayoutSettings(loaded.settings?.layout),
       },
     };
   } catch {

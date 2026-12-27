@@ -12,6 +12,7 @@ import {
   setGlobalStatus,
 } from "../utils.ts";
 import { openRemoteFile } from "./dialogs.ts";
+import { recordPanelVisibility, recordPanelWidth } from "./layout.ts";
 import {
   startDirectoryTransfer,
   startFileDownload,
@@ -220,6 +221,7 @@ export function toggleFilesPanel(): void {
   const toggleBtn = $<HTMLButtonElement>("#toggle-files");
   toggleBtn.classList.toggle("active", !hidden);
   toggleBtn.title = t(hidden ? "session.showFiles" : "session.hideFiles");
+  recordPanelVisibility("files", !hidden);
   if (session) requestAnimationFrame(() => session.fit.fit());
 }
 
@@ -417,7 +419,10 @@ export async function initFilesPanel(): Promise<void> {
     getAvailableWidth: () =>
       $("#session-workspace").clientWidth -
       ($("#metrics-panel").classList.contains("hidden") ? 0 : $("#metrics-panel").clientWidth),
-    onFinish: () => getActiveSession()?.fit.fit(),
+    onFinish: () => {
+      recordPanelWidth("files");
+      getActiveSession()?.fit.fit();
+    },
   });
 
   await onDragDropEvent(event => {
