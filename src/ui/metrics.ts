@@ -8,8 +8,8 @@ import {
   supportsLinuxOps,
 } from "../state.ts";
 import type { Session, SystemMetrics } from "../types.ts";
-import { $, attachHorizontalResizer, escapeHtml, formatBytes, formatUptime, notify } from "../utils.ts";
-import { recordPanelVisibility, recordPanelWidth } from "./layout.ts";
+import { $, escapeHtml, formatBytes, formatUptime, notify } from "../utils.ts";
+import { setPanelVisibility } from "./layout.ts";
 import { refreshTrendsIfVisible } from "./ops.ts";
 
 let sparklineUid = 0;
@@ -429,7 +429,6 @@ export function restartAllMetricsTimers(): void {
 
 export function initMetricsPanel(): void {
   const panel = $("#metrics-panel");
-  const resizer = $("#metrics-resizer");
   const toggleBtn = $<HTMLButtonElement>("#toggle-metrics");
 
   updateMetricsFooter();
@@ -469,32 +468,11 @@ export function initMetricsPanel(): void {
 
   toggleBtn.addEventListener("click", () => {
     const session = getActiveSession();
-    if (session && !supportsLinuxOps(session)) return;
-    const hidden = panel.classList.toggle("hidden");
-    resizer.classList.toggle("hidden", hidden);
-    toggleBtn.classList.toggle("active", !hidden);
-    toggleBtn.title = t(hidden ? "session.showMetrics" : "session.hideMetrics");
-    recordPanelVisibility("metrics", !hidden);
-    if (session) {
-      if (!hidden && session.status === "connected" && supportsLinuxOps(session)) {
-        void fetchAndRenderMetrics(session);
-      }
-      requestAnimationFrame(() => session.fit.fit());
+    if (!session || !supportsLinuxOps(session)) return;
+    const visible = panel.classList.contains("hidden");
+    setPanelVisibility("metrics", visible);
+    if (visible && session.status === "connected") {
+      void fetchAndRenderMetrics(session);
     }
-  });
-
-  attachHorizontalResizer({
-    resizer,
-    panel,
-    direction: 1,
-    minWidth: 185,
-    maxWidth: 440,
-    getAvailableWidth: () =>
-      $("#session-workspace").clientWidth -
-      ($("#files-panel").classList.contains("hidden") ? 0 : $("#files-panel").clientWidth),
-    onFinish: () => {
-      recordPanelWidth("metrics");
-      getActiveSession()?.fit.fit();
-    },
   });
 }

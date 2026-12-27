@@ -19,7 +19,8 @@ import type { Connection, LocalShellKind, Session, SessionMode } from "../types.
 import { $, escapeHtml, notify, setGlobalStatus } from "../utils.ts";
 import { refreshDualPane } from "./dualFiles.ts";
 import { checkBroadcast, pasteClipboard, sendSessionInput, sendTerminalReply } from "./broadcast.ts";
-import { loadDirectory, toggleFilesPanel } from "./files.ts";
+import { loadDirectory } from "./files.ts";
+import { setPanelVisibility, syncSessionPanels } from "./layout.ts";
 import { startMetrics } from "./metrics.ts";
 import { refreshActiveOpsTab } from "./ops.ts";
 import { adjustTerminalFontSize } from "./settings.ts";
@@ -173,6 +174,7 @@ export function setSessionMode(mode: SessionMode): void {
   $("#dual-files-view").classList.toggle("hidden", mode !== "dual");
   $("#ops-view").classList.toggle("hidden", mode !== "ops");
 
+  syncSessionPanels();
   if (mode === "terminal") {
     requestAnimationFrame(() => {
       syncTerminalSize(session);
@@ -215,10 +217,8 @@ export function switchView(view: "terminal" | "files"): void {
   const session = getActiveSession();
   if (!session) return;
   session.view = view;
-  if (view === "files" && session.kind === "ssh") {
-    $("#files-panel").classList.remove("hidden");
-    $("#files-resizer").classList.remove("hidden");
-    $("#toggle-files").classList.add("active");
+  if (view === "files" && supportsSftp(session)) {
+    setPanelVisibility("files", true);
   }
   requestAnimationFrame(() => {
     session.fit.fit();
@@ -281,10 +281,6 @@ export function activateSession(id: string): void {
     ?.classList.toggle("hidden", !hasSftp);
   $("#panel-toggles-group").classList.toggle("hidden", !linuxOps);
   $("#toggle-files").classList.toggle("hidden", !hasSftp);
-  $("#metrics-panel").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
-  $("#metrics-resizer").classList.toggle("hidden", !linuxOps || !$("#toggle-metrics").classList.contains("active"));
-  $("#files-panel").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
-  $("#files-resizer").classList.toggle("hidden", !hasSftp || !$("#toggle-files").classList.contains("active"));
 
   $("#metrics-content").replaceWith(session.metricsElement);
   $<HTMLInputElement>("#remote-path").value = session.path || "/";
@@ -893,26 +889,6 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
       }
     });
   }).observe($("#terminal-panel"));
-
-  new ResizeObserver(entries => {
-    const width = entries[0]?.contentRect.width ?? 0;
-    const files = $("#files-panel");
-    const workspace = $("#session-workspace");
-    const session = getActiveSession();
-    if (!session || session.kind === "local") return;
-
-    const previousWidth = Number(workspace.dataset.width ?? 0);
-    workspace.dataset.width = String(width);
-    if (previousWidth === width) return;
-
-    if (width < 820 && !files.classList.contains("hidden")) {
-      files.dataset.autoHidden = "true";
-      toggleFilesPanel();
-    } else if (width >= 980 && files.dataset.autoHidden === "true") {
-      delete files.dataset.autoHidden;
-      toggleFilesPanel();
-    }
-  }).observe($("#session-workspace"));
 
   await onSessionEvent(payload => {
     const session = state.sessions.get(payload.session_id);

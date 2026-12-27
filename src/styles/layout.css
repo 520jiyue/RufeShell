@@ -205,6 +205,7 @@
 }
 
 .app-shell.sidebar-collapsed .sidebar {
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   border-right-color: transparent;
@@ -1111,20 +1112,12 @@
 }
 
 @media (max-width: 1100px) {
-  .workspace {
-    grid-template-columns: 220px 1fr;
-  }
-
   .muted {
     display: none;
   }
 }
 
 @media (max-width: 960px) {
-  .workspace {
-    grid-template-columns: 192px 1fr;
-  }
-
   .tool-pill span {
     display: none;
   }

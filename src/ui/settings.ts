@@ -3,7 +3,7 @@ import {
   DEFAULT_BROADCAST_IDLE_MINUTES,
   normalizeBroadcastIdleMinutes,
 } from "../broadcastSettings.ts";
-import { LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
+import { getLanguage, LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
 import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
 import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, resolveFontPresetValue, TERMINAL_THEMES } from "../themes.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
@@ -14,12 +14,17 @@ import { applySettingsToAllTerminals } from "./terminalTools.ts";
 import { openUpdaterDialog } from "./updater.ts";
 import { refreshBroadcastTimeout } from "./broadcast.ts";
 
-let themeBeforeOpen = "";
-let languageBeforeOpen = "";
+function readSettingsSelects() {
+  return {
+    language: $<HTMLSelectElement>("#setting-language").value,
+    font_family: $<HTMLSelectElement>("#setting-font-family").value,
+    theme: $<HTMLSelectElement>("#setting-theme").value,
+    close_action: $<HTMLSelectElement>("#setting-close-action").value || "ask",
+    local_shell_privilege: $<HTMLSelectElement>("#setting-local-privilege").value || "ask",
+  };
+}
 
-function populateSettingsSelects(): void {
-  const s = state.workbench.settings;
-
+function populateSettingsSelects(s: ReturnType<typeof readSettingsSelects>): void {
   const langSelect = $<HTMLSelectElement>("#setting-language");
   const currentLang = s.language || "zh-CN";
   langSelect.innerHTML = LANGUAGE_OPTIONS.map(
@@ -86,10 +91,7 @@ function populateSettingsSelects(): void {
 
 export function openSettingsDialog(): void {
   const s = state.workbench.settings;
-  themeBeforeOpen = s.theme;
-  languageBeforeOpen = s.language;
-
-  populateSettingsSelects();
+  populateSettingsSelects(s);
 
   $<HTMLInputElement>("#setting-font-size").value = String(s.font_size);
   $<HTMLInputElement>("#setting-copy-on-select").checked = s.copy_on_select;
@@ -170,33 +172,26 @@ export function initSettingsUI(): void {
 
   onLanguageChange(() => {
     if (dialog.open) {
-      populateSettingsSelects();
+      populateSettingsSelects(readSettingsSelects());
     }
   });
 
   dialog.addEventListener("close", () => {
-    if (themeBeforeOpen && themeBeforeOpen !== state.workbench.settings.theme) {
-      applyAppTheme(state.workbench.settings.theme);
-    }
-    if (languageBeforeOpen && languageBeforeOpen !== state.workbench.settings.language) {
-      setLanguage(state.workbench.settings.language, true);
-    }
+    const saved = state.workbench.settings;
+    if (themeSelect.value !== saved.theme) applyAppTheme(saved.theme);
+    if (getLanguage() !== saved.language) setLanguage(saved.language, true);
   });
 
   $("#settings-form").addEventListener("submit", event => {
     event.preventDefault();
-    const nextLang = setLanguage(languageSelect.value, false);
-
-    const localPrivValue = $<HTMLSelectElement>("#setting-local-privilege").value || "ask";
+    const selections = readSettingsSelects();
+    const nextLang = setLanguage(selections.language, false);
 
     state.workbench.settings = {
       ...state.workbench.settings,
+      ...selections,
       language: nextLang,
-      close_action: $<HTMLSelectElement>("#setting-close-action").value || "ask",
-      local_shell_privilege: localPrivValue,
-      font_family: $<HTMLSelectElement>("#setting-font-family").value,
       font_size: Math.max(11, Math.min(24, Number($<HTMLInputElement>("#setting-font-size").value) || 14)),
-      theme: themeSelect.value,
       copy_on_select: $<HTMLInputElement>("#setting-copy-on-select").checked,
       right_click_paste: $<HTMLInputElement>("#setting-right-click-paste").checked,
       auto_reconnect: $<HTMLInputElement>("#setting-auto-reconnect").checked,
@@ -210,8 +205,6 @@ export function initSettingsUI(): void {
         : normalizeBroadcastIdleMinutes(idleInput.value),
     };
 
-    themeBeforeOpen = state.workbench.settings.theme;
-    languageBeforeOpen = nextLang;
     setLanguage(nextLang, true);
     void api.syncTrayLanguage(nextLang).catch(() => undefined);
     syncLocalAdminToggle();

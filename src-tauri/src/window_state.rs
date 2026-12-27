@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    Monitor, PhysicalPosition, PhysicalSize, Position, Runtime, Size, WebviewWindow, Window,
+    LogicalSize, Monitor, PhysicalPosition, PhysicalSize, Position, Runtime, Size, Window,
 };
 
 const STATE_VERSION: u8 = 1;
@@ -75,103 +75,6 @@ pub struct WindowStateManager {
     generation: Arc<AtomicU64>,
 }
 
-pub trait ManagedWindow {
-    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>>;
-    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>>;
-    fn scale_factor(&self) -> tauri::Result<f64>;
-    fn current_monitor(&self) -> tauri::Result<Option<Monitor>>;
-    fn primary_monitor(&self) -> tauri::Result<Option<Monitor>>;
-    fn available_monitors(&self) -> tauri::Result<Vec<Monitor>>;
-    fn is_maximized(&self) -> tauri::Result<bool>;
-    fn set_size(&self, size: Size) -> tauri::Result<()>;
-    fn set_position(&self, position: Position) -> tauri::Result<()>;
-    fn maximize(&self) -> tauri::Result<()>;
-}
-
-impl<R: Runtime> ManagedWindow for Window<R> {
-    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>> {
-        Window::outer_position(self)
-    }
-
-    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>> {
-        Window::inner_size(self)
-    }
-
-    fn scale_factor(&self) -> tauri::Result<f64> {
-        Window::scale_factor(self)
-    }
-
-    fn current_monitor(&self) -> tauri::Result<Option<Monitor>> {
-        Window::current_monitor(self)
-    }
-
-    fn primary_monitor(&self) -> tauri::Result<Option<Monitor>> {
-        Window::primary_monitor(self)
-    }
-
-    fn available_monitors(&self) -> tauri::Result<Vec<Monitor>> {
-        Window::available_monitors(self)
-    }
-
-    fn is_maximized(&self) -> tauri::Result<bool> {
-        Window::is_maximized(self)
-    }
-
-    fn set_size(&self, size: Size) -> tauri::Result<()> {
-        Window::set_size(self, size)
-    }
-
-    fn set_position(&self, position: Position) -> tauri::Result<()> {
-        Window::set_position(self, position)
-    }
-
-    fn maximize(&self) -> tauri::Result<()> {
-        Window::maximize(self)
-    }
-}
-
-impl<R: Runtime> ManagedWindow for WebviewWindow<R> {
-    fn outer_position(&self) -> tauri::Result<PhysicalPosition<i32>> {
-        WebviewWindow::outer_position(self)
-    }
-
-    fn inner_size(&self) -> tauri::Result<PhysicalSize<u32>> {
-        WebviewWindow::inner_size(self)
-    }
-
-    fn scale_factor(&self) -> tauri::Result<f64> {
-        WebviewWindow::scale_factor(self)
-    }
-
-    fn current_monitor(&self) -> tauri::Result<Option<Monitor>> {
-        WebviewWindow::current_monitor(self)
-    }
-
-    fn primary_monitor(&self) -> tauri::Result<Option<Monitor>> {
-        WebviewWindow::primary_monitor(self)
-    }
-
-    fn available_monitors(&self) -> tauri::Result<Vec<Monitor>> {
-        WebviewWindow::available_monitors(self)
-    }
-
-    fn is_maximized(&self) -> tauri::Result<bool> {
-        WebviewWindow::is_maximized(self)
-    }
-
-    fn set_size(&self, size: Size) -> tauri::Result<()> {
-        WebviewWindow::set_size(self, size)
-    }
-
-    fn set_position(&self, position: Position) -> tauri::Result<()> {
-        WebviewWindow::set_position(self, position)
-    }
-
-    fn maximize(&self) -> tauri::Result<()> {
-        WebviewWindow::maximize(self)
-    }
-}
-
 impl WindowStateManager {
     pub fn open(directory: PathBuf) -> Self {
         fs::create_dir_all(&directory).ok();
@@ -187,12 +90,8 @@ impl WindowStateManager {
         }
     }
 
-    pub fn restore<W: ManagedWindow>(&self, window: &W) {
-        let saved = self
-            .latest
-            .lock()
-            .ok()
-            .and_then(|state| state.clone());
+    pub fn restore<R: Runtime>(&self, window: &Window<R>) {
+        let saved = self.latest.lock().ok().and_then(|state| state.clone());
         let Some(saved) = saved else {
             return;
         };
@@ -212,23 +111,25 @@ impl WindowStateManager {
         };
         let _ = window.set_size(Size::Physical(PhysicalSize::new(size.0, size.1)));
         let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-            position.0,
-            position.1,
+            position.0, position.1,
         )));
         if saved.maximized {
             let _ = window.maximize();
         }
     }
 
-    pub fn capture<W: ManagedWindow>(&self, window: &W) {
-        let Ok(mut latest) = self.latest.lock() else {
+    fn capture<R: Runtime>(&self, window: &Window<R>) {
+        // Minimized windows can report off-screen positions and empty client areas.
+        if !matches!(window.is_minimized(), Ok(false)) {
+            return;
+        }
+        let Ok(maximized) = window.is_maximized() else {
             return;
         };
-        let maximized = window.is_maximized().unwrap_or(false);
         if maximized {
-            let mut state = latest.clone().unwrap_or_default();
-            state.maximized = true;
-            *latest = Some(state);
+            if let Ok(mut latest) = self.latest.lock() {
+                latest.get_or_insert_default().maximized = true;
+            }
             return;
         }
         let Ok(position) = window.outer_position() else {
@@ -237,6 +138,9 @@ impl WindowStateManager {
         let Ok(size) = window.inner_size() else {
             return;
         };
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
         let monitor = window.current_monitor().ok().flatten();
         let scale_factor = monitor
             .as_ref()
@@ -253,6 +157,10 @@ impl WindowStateManager {
                 )
             })
             .unwrap_or((0.0, 0.0));
+        // Window queries can dispatch to the event loop. Take the lock only afterwards.
+        let Ok(mut latest) = self.latest.lock() else {
+            return;
+        };
         *latest = Some(SavedWindowState {
             version: STATE_VERSION,
             x: position.x,
@@ -267,7 +175,7 @@ impl WindowStateManager {
         });
     }
 
-    pub fn schedule_save<W: ManagedWindow>(&self, window: &W) {
+    pub fn schedule_save<R: Runtime>(&self, window: &Window<R>) {
         self.capture(window);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let manager = self.clone();
@@ -279,28 +187,22 @@ impl WindowStateManager {
         });
     }
 
-    pub fn capture_and_save<W: ManagedWindow>(&self, window: &W) -> Result<(), String> {
-        if window.is_maximized().unwrap_or(false) {
-            if let Ok(mut latest) = self.latest.lock() {
-                if let Some(state) = latest.as_mut() {
-                    state.maximized = true;
-                }
-            }
-        } else {
-            self.capture(window);
-        }
+    pub fn capture_and_save<R: Runtime>(&self, window: &Window<R>) -> Result<(), String> {
+        self.capture(window);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.save_latest()
     }
 
     fn save_latest(&self) -> Result<(), String> {
-        let state = self
+        // Debounced and final saves share a temporary file. Serialize through replacement.
+        let latest = self
             .latest
             .lock()
-            .map_err(|_| "窗口状态锁不可用".to_string())?
-            .clone()
-            .unwrap_or_default();
-        let json = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
+            .map_err(|_| "窗口状态锁不可用".to_string())?;
+        let Some(state) = latest.as_ref() else {
+            return Ok(());
+        };
+        let json = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
         write_atomic(&self.path, &json).map_err(|error| error.to_string())
     }
 }
@@ -325,12 +227,17 @@ fn restore_rect(
     if monitors.is_empty() {
         return primary.map(|area| constrain(saved, area, true));
     }
-    let named = saved
-        .monitor_name
-        .as_ref()
-        .and_then(|name| monitors.iter().find(|monitor| monitor.name.as_ref() == Some(name)));
+    let named = saved.monitor_name.as_ref().and_then(|name| {
+        monitors
+            .iter()
+            .find(|monitor| monitor.name.as_ref() == Some(name))
+    });
     let area = named
-        .or_else(|| monitors.iter().find(|monitor| monitor.contains(saved.x, saved.y)))
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|monitor| monitor.contains(saved.x, saved.y))
+        })
         .or_else(|| {
             monitors.iter().min_by_key(|monitor| {
                 let center_x = monitor.x.saturating_add(monitor.width as i32 / 2);
@@ -348,9 +255,10 @@ fn constrain(
     monitor: &MonitorArea,
     preserve_offset: bool,
 ) -> ((i32, i32), (u32, u32)) {
-    let ratio = (monitor.scale_factor / saved.scale_factor.max(0.25)).clamp(0.5, 2.0);
-    let min_width = MIN_WIDTH.min(monitor.width);
-    let min_height = MIN_HEIGHT.min(monitor.height);
+    let ratio = monitor.scale_factor / saved.scale_factor.max(0.25);
+    let minimum = LogicalSize::new(MIN_WIDTH, MIN_HEIGHT).to_physical::<u32>(monitor.scale_factor);
+    let min_width = minimum.width.min(monitor.width);
+    let min_height = minimum.height.min(monitor.height);
     let width = (f64::from(saved.width) * ratio)
         .round()
         .clamp(f64::from(min_width), f64::from(monitor.width)) as u32;
@@ -379,7 +287,8 @@ fn constrain(
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("json.tmp");
     fs::write(&temp, bytes)?;
-    crate::store::replace_file(&temp, path).map_err(|error| std::io::Error::other(error.to_string()))
+    crate::store::replace_file(&temp, path)
+        .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
 #[cfg(test)]
@@ -479,9 +388,32 @@ mod tests {
     }
 
     #[test]
+    fn respects_logical_minimum_and_work_area_at_high_dpi() {
+        let mut monitor = area("main", 0, 0, 3840, 2160);
+        monitor.scale_factor = 2.5;
+        let saved = SavedWindowState {
+            width: 1200,
+            height: 600,
+            offset_x: 900.0,
+            offset_y: 900.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            constrain(&saved, &monitor, true),
+            ((840, 460), (3000, 1700))
+        );
+
+        monitor.width = 1920;
+        monitor.height = 1040;
+        assert_eq!(constrain(&saved, &monitor, true), ((0, 0), (1920, 1040)));
+    }
+
+    #[test]
     fn atomic_state_round_trips_and_ignores_invalid_files() {
         let directory = tempfile::tempdir().unwrap();
         let manager = WindowStateManager::open(directory.path().to_path_buf());
+        manager.save_latest().unwrap();
+        assert!(!manager.path.exists());
         let state = SavedWindowState {
             x: 12,
             y: 34,
