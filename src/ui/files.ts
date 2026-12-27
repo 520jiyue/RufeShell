@@ -5,14 +5,13 @@ import { getActiveSession, state, supportsSftp } from "../state.ts";
 import type { Session } from "../types.ts";
 import {
   $,
-  attachHorizontalResizer,
   escapeHtml,
   formatBytes,
   notify,
   setGlobalStatus,
 } from "../utils.ts";
 import { openRemoteFile } from "./dialogs.ts";
-import { recordPanelVisibility, recordPanelWidth } from "./layout.ts";
+import { setPanelVisibility } from "./layout.ts";
 import {
   startDirectoryTransfer,
   startFileDownload,
@@ -214,20 +213,12 @@ function clearFileDrop(): void {
 }
 
 export function toggleFilesPanel(): void {
-  const session = getActiveSession();
-  if (session && !supportsSftp(session)) return;
-  const hidden = $("#files-panel").classList.toggle("hidden");
-  $("#files-resizer").classList.toggle("hidden", hidden);
-  const toggleBtn = $<HTMLButtonElement>("#toggle-files");
-  toggleBtn.classList.toggle("active", !hidden);
-  toggleBtn.title = t(hidden ? "session.showFiles" : "session.hideFiles");
-  recordPanelVisibility("files", !hidden);
-  if (session) requestAnimationFrame(() => session.fit.fit());
+  if (!supportsSftp(getActiveSession())) return;
+  setPanelVisibility("files", $("#files-panel").classList.contains("hidden"));
 }
 
 export async function initFilesPanel(): Promise<void> {
   const panel = $("#files-panel");
-  const resizer = $("#files-resizer");
 
   onLanguageChange(() => {
     const toggleBtn = $<HTMLButtonElement>("#toggle-files");
@@ -408,21 +399,6 @@ export async function initFilesPanel(): Promise<void> {
   });
   document.addEventListener("keydown", event => {
     if (event.key === "Escape") hideContextMenu();
-  });
-
-  attachHorizontalResizer({
-    resizer,
-    panel,
-    direction: -1,
-    minWidth: 250,
-    maxWidth: 620,
-    getAvailableWidth: () =>
-      $("#session-workspace").clientWidth -
-      ($("#metrics-panel").classList.contains("hidden") ? 0 : $("#metrics-panel").clientWidth),
-    onFinish: () => {
-      recordPanelWidth("files");
-      getActiveSession()?.fit.fit();
-    },
   });
 
   await onDragDropEvent(event => {

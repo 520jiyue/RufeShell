@@ -8,10 +8,19 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
 } from "../layoutSettings.ts";
-import { persistWorkbenchState, state } from "../state.ts";
+import { getActiveSession, persistWorkbenchState, state, supportsLinuxOps, supportsSftp } from "../state.ts";
 import { $, attachHorizontalResizer } from "../utils.ts";
 
 type PanelKind = "metrics" | "files";
+
+const TERMINAL_MIN_WIDTH = 300;
+// Net handle widths after the negative margins in session.css.
+const METRICS_HANDLE_WIDTH = 3;
+const FILES_HANDLE_WIDTH = 4;
+const BOTH_PANELS_MIN_WIDTH = TERMINAL_MIN_WIDTH + METRICS_MIN_WIDTH + FILES_MIN_WIDTH
+  + METRICS_HANDLE_WIDTH + FILES_HANDLE_WIDTH;
+let lastWorkspaceWidth = 0;
+let filesAutoHidden = false;
 
 function sidebarWidthBounds(): { minimum: number; maximum: number } {
   const workspace = $(".workspace");
@@ -22,15 +31,14 @@ function sidebarWidthBounds(): { minimum: number; maximum: number } {
   };
 }
 
-function applySidebarWidth(): void {
-  const layout = state.workbench.settings.layout;
+function applySidebarWidth(preferred: number): void {
   const { minimum, maximum } = sidebarWidthBounds();
-  layout.sidebar_width = Math.round(Math.min(maximum, Math.max(minimum, layout.sidebar_width)));
-  $(".workspace").style.setProperty("--sidebar-width", `${layout.sidebar_width}px`);
+  const width = Math.round(Math.min(maximum, Math.max(minimum, preferred)));
+  $(".workspace").style.setProperty("--sidebar-width", `${width}px`);
   const resizer = $("#sidebar-resizer");
   resizer.setAttribute("aria-valuemin", String(minimum));
   resizer.setAttribute("aria-valuemax", String(maximum));
-  resizer.setAttribute("aria-valuenow", String(layout.sidebar_width));
+  resizer.setAttribute("aria-valuenow", String(width));
 }
 
 function applyPanelState(kind: PanelKind, visible: boolean, width: number): void {
@@ -57,9 +65,33 @@ export function applyPersistedLayout(): void {
   sidebarToggle.title = t(
     layout.sidebar_collapsed ? "titlebar.expandSidebar" : "titlebar.collapseSidebar",
   );
-  applySidebarWidth();
-  applyPanelState("metrics", layout.metrics_visible, layout.metrics_width);
-  applyPanelState("files", layout.files_visible, layout.files_width);
+  applySidebarWidth(layout.sidebar_width);
+}
+
+// Only explicit user actions update the saved layout. Hidden views report zero width.
+export function syncSessionPanels(): void {
+  const session = getActiveSession();
+  if (!session) return;
+  const width = $("#session-view").clientWidth;
+  if (!width) return;
+  if (supportsSftp(session) && width !== lastWorkspaceWidth) {
+    if (width < 820 && (!lastWorkspaceWidth || lastWorkspaceWidth >= 820)) filesAutoHidden = true;
+    else if (width >= 980) filesAutoHidden = false;
+    lastWorkspaceWidth = width;
+  }
+
+  const layout = state.workbench.settings.layout;
+  const filesVisible = supportsSftp(session) && layout.files_visible && !filesAutoHidden;
+  const metricsVisible = supportsLinuxOps(session) && layout.metrics_visible
+    && (!filesVisible || width >= BOTH_PANELS_MIN_WIDTH);
+  const available = width - TERMINAL_MIN_WIDTH
+    - (metricsVisible ? METRICS_HANDLE_WIDTH : 0) - (filesVisible ? FILES_HANDLE_WIDTH : 0);
+  const metricsLimit = available - (filesVisible ? FILES_MIN_WIDTH : 0);
+  const metricsWidth = Math.max(METRICS_MIN_WIDTH, Math.min(layout.metrics_width, metricsLimit));
+  const filesLimit = available - (metricsVisible ? metricsWidth : 0);
+  const filesWidth = Math.max(FILES_MIN_WIDTH, Math.min(layout.files_width, filesLimit));
+  applyPanelState("metrics", metricsVisible, metricsWidth);
+  applyPanelState("files", filesVisible, filesWidth);
 }
 
 export function recordSidebarState(): void {
@@ -68,59 +100,73 @@ export function recordSidebarState(): void {
   void persistWorkbenchState();
 }
 
-export function recordPanelVisibility(kind: PanelKind, visible: boolean): void {
+export function setPanelVisibility(kind: PanelKind, visible: boolean): void {
   const layout = state.workbench.settings.layout;
-  if (kind === "metrics") layout.metrics_visible = visible;
-  else layout.files_visible = visible;
+  if (kind === "metrics") {
+    layout.metrics_visible = visible;
+    if (visible && $("#session-view").clientWidth < BOTH_PANELS_MIN_WIDTH) filesAutoHidden = true;
+  } else {
+    filesAutoHidden = false;
+    layout.files_visible = visible;
+  }
+  syncSessionPanels();
   void persistWorkbenchState();
 }
 
-export function recordPanelWidth(kind: PanelKind): void {
-  const layout = state.workbench.settings.layout;
-  const panel = $(kind === "metrics" ? "#metrics-panel" : "#files-panel");
-  const minimum = kind === "metrics" ? METRICS_MIN_WIDTH : FILES_MIN_WIDTH;
-  const maximum = kind === "metrics" ? METRICS_MAX_WIDTH : FILES_MAX_WIDTH;
-  const width = Math.round(Math.min(maximum, Math.max(minimum, panel.getBoundingClientRect().width)));
-  if (kind === "metrics") layout.metrics_width = width;
-  else layout.files_width = width;
-  void persistWorkbenchState();
+function initPanelResizer(kind: PanelKind): void {
+  const panel = $(`#${kind}-panel`);
+  const metrics = kind === "metrics";
+  const maxWidth = metrics ? METRICS_MAX_WIDTH : FILES_MAX_WIDTH;
+  attachHorizontalResizer({
+    resizer: $(`#${kind}-resizer`),
+    panel,
+    direction: metrics ? 1 : -1,
+    minWidth: metrics ? METRICS_MIN_WIDTH : FILES_MIN_WIDTH,
+    getMaxWidth: () => Math.min(
+      maxWidth,
+      panel.offsetWidth + $(".session-content").clientWidth - TERMINAL_MIN_WIDTH,
+    ),
+    onResize: width => { panel.style.width = `${width}px`; },
+    onFinish: width => {
+      const layout = state.workbench.settings.layout;
+      if (metrics) layout.metrics_width = width;
+      else layout.files_width = width;
+      void persistWorkbenchState();
+    },
+  });
 }
 
 export function initLayoutPersistence(): void {
+  initPanelResizer("metrics");
+  initPanelResizer("files");
+  new ResizeObserver(syncSessionPanels).observe($("#session-view"));
+
   const resizer = $("#sidebar-resizer");
   attachHorizontalResizer({
     resizer,
     panel: $("#sidebar"),
     direction: 1,
     minWidth: SIDEBAR_MIN_WIDTH,
-    maxWidth: SIDEBAR_MAX_WIDTH,
-    getAvailableWidth: () => Math.max(0, $(".workspace").clientWidth - 220),
-    onFinish: () => {
-      state.workbench.settings.layout.sidebar_width = $("#sidebar").getBoundingClientRect().width;
-      applySidebarWidth();
+    getMaxWidth: () => sidebarWidthBounds().maximum,
+    onResize: applySidebarWidth,
+    onFinish: width => {
+      state.workbench.settings.layout.sidebar_width = width;
       recordSidebarState();
-      const active = state.sessions.get(state.activeId ?? "");
-      if (active) {
-        requestAnimationFrame(() => active.fit.fit());
-        window.setTimeout(() => active.fit.fit(), 220);
-      }
     },
   });
 
   resizer.addEventListener("keydown", event => {
     const { minimum, maximum } = sidebarWidthBounds();
-    let next = state.workbench.settings.layout.sidebar_width;
+    let next = $("#sidebar").offsetWidth;
     if (event.key === "ArrowLeft") next -= event.shiftKey ? 24 : 8;
     else if (event.key === "ArrowRight") next += event.shiftKey ? 24 : 8;
     else if (event.key === "Home") next = SIDEBAR_DEFAULT_WIDTH;
     else return;
     event.preventDefault();
     state.workbench.settings.layout.sidebar_width = Math.min(maximum, Math.max(minimum, next));
-    applySidebarWidth();
+    applySidebarWidth(next);
     recordSidebarState();
-    const active = state.sessions.get(state.activeId ?? "");
-    if (active) requestAnimationFrame(() => active.fit.fit());
   });
 
-  window.addEventListener("resize", applySidebarWidth);
+  window.addEventListener("resize", () => applySidebarWidth(state.workbench.settings.layout.sidebar_width));
 }

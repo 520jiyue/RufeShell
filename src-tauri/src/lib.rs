@@ -163,7 +163,7 @@ fn persist_window_state(app: &AppHandle) {
     let Some(manager) = app.try_state::<WindowStateManager>() else {
         return;
     };
-    let _ = manager.capture_and_save(&window);
+    let _ = manager.capture_and_save(&window.as_ref().window());
 }
 
 fn setup_system_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
@@ -1196,6 +1196,7 @@ fn relaunch_with_guard(
     state: State<'_, AppState>,
     launcher: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
+    persist_window_state(&app);
     if let Ok(mut guard) = state.instance_guard.lock() {
         *guard = None;
     }
@@ -1207,7 +1208,6 @@ fn relaunch_with_guard(
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(120));
-        persist_window_state(&app);
         app.exit(0);
     });
     Ok(())
@@ -1974,6 +1974,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             hide_frameless_window_border(app);
             if let Some(window) = app.get_webview_window("main") {
+                let window = window.as_ref().window();
                 window_state.restore(&window);
                 let _ = window.show();
                 window_state.schedule_save(&window);

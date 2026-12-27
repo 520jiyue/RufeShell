@@ -181,7 +181,8 @@ dialog textarea {
   align-items: end;
 }
 
-.settings-timeout-option {
+.settings-broadcast-row .settings-timeout-option {
+  flex-direction: row;
   min-height: 36px;
   white-space: nowrap;
 }

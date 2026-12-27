@@ -101,9 +101,9 @@ export function mountShell(): void {
                 <span id="session-address" class="muted"></span>
               </div>
               <div id="session-mode-switcher" class="session-mode-switcher" role="tablist" data-i18n-aria="session.modeAria" aria-label="会话视图模式">
-                <button type="button" class="mode-tab active" data-session-mode="terminal">${icon("terminal")}<span data-i18n="session.modeTerminal">终端</span></button>
-                <button type="button" class="mode-tab" data-session-mode="dual">${icon("columns")}<span data-i18n="session.modeDual">双栏传输</span></button>
-                <button type="button" class="mode-tab" data-session-mode="ops">${icon("activity")}<span data-i18n="session.modeOps">主机运维</span></button>
+                <button type="button" class="mode-tab active" data-session-mode="terminal" data-i18n-title="session.modeTerminal">${icon("terminal")}<span data-i18n="session.modeTerminal">终端</span></button>
+                <button type="button" class="mode-tab" data-session-mode="dual" data-i18n-title="session.modeDual">${icon("columns")}<span data-i18n="session.modeDual">双栏传输</span></button>
+                <button type="button" class="mode-tab" data-session-mode="ops" data-i18n-title="session.modeOps">${icon("activity")}<span data-i18n="session.modeOps">主机运维</span></button>
               </div>
               <div class="toolbar-actions">
                 <div class="toolbar-group" data-i18n-title="session.termTools" title="终端工具">

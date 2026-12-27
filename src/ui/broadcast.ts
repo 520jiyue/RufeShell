@@ -359,6 +359,8 @@ export async function sendSessionInput(
           if (entry) target.lastHistoryEntryId = entry.id;
         }
       } catch (error) {
+        // A late failure belongs only to the group that queued this write.
+        if (group !== batch || !batch.ids.includes(id)) return;
         if (error === skipped) {
           if (result && !result.dataset.stopped) {
             result.textContent = t("broadcast.skipped");

@@ -95,7 +95,8 @@
   font-weight: 500;
 }
 
-@container toolbar (max-width: 540px) {
+@container toolbar (max-width: 680px) {
+  .mode-tab span,
   .session-meta .muted {
     display: none;
   }
@@ -2104,9 +2105,5 @@
   .ops-trends-grid,
   .ops-alerts-grid {
     grid-template-columns: 1fr;
-  }
-
-  .mode-tab span {
-    display: none;
   }
 }
