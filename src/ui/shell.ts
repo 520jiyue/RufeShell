@@ -358,7 +358,7 @@ export function mountShell(): void {
             </div>
           </section>
         </main>
-        <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" data-i18n-aria="layout.resizeSidebarAria" data-i18n-title="layout.resizeSidebarTitle" aria-label="调整服务器侧栏宽度" title="拖动调整服务器侧栏宽度"></div>
+        <div id="sidebar-resizer" class="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" data-i18n-aria="layout.resizeSidebarAria" data-i18n-title="layout.resizeSidebarTitle" aria-label="调整服务器侧栏宽度" title="拖动调整服务器侧栏宽度"></div>
       </div>
       <footer class="statusbar">
         <span id="global-status" data-i18n="common.ready">就绪</span>

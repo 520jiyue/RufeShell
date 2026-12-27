@@ -5,7 +5,12 @@ dialog {
   border-radius: 16px;
   width: min(540px, calc(100vw - 40px));
   padding: 0;
+  scroll-padding: 6px;
   box-shadow: 0 28px 90px rgba(0, 0, 0, 0.45);
+}
+
+dialog:focus-visible {
+  outline: none;
 }
 
 dialog::backdrop {
@@ -83,6 +88,7 @@ form > label,
 
 .connection-routing summary,
 #ssh-route summary {
+  border-radius: 5px;
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
   font-weight: 500;
@@ -99,9 +105,11 @@ form > label,
 .connection-routing .form-row { gap: 10px; }
 .connection-routing label { margin-bottom: 10px; }
 .connection-routing .check-pill { flex-direction: row; align-items: center; }
-.connection-routing .check-pill input { width: auto; }
+.connection-routing .check-pill input { width: 16px; }
 
-dialog input,
+dialog input:where(
+  :not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"])
+),
 dialog textarea,
 dialog select {
   background: var(--bg-input);
@@ -116,11 +124,15 @@ dialog select {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-dialog input:focus,
-dialog textarea:focus,
-dialog select:focus {
+dialog input:where(
+  :not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"])
+):focus-visible,
+dialog textarea:focus-visible,
+dialog select:focus-visible {
   border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: none;
 }
 
 dialog input::placeholder,
@@ -185,10 +197,9 @@ dialog textarea {
 }
 
 .check-pill input {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   margin: 0;
-  accent-color: var(--accent);
 }
 
 .compact-check {
@@ -277,9 +288,8 @@ legend {
 }
 
 .auth-pill input {
-  width: auto;
+  width: 16px;
   margin: 0;
-  accent-color: var(--accent);
 }
 
 .auth-pill:has(input:checked) {
@@ -287,6 +297,17 @@ legend {
   background: var(--accent-soft);
   color: var(--text-primary);
   font-weight: 500;
+}
+
+.check-pill.compact-check:has(> input:focus-visible),
+.auth-pill:has(> input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.check-pill.compact-check > input:focus-visible,
+.auth-pill > input:focus-visible {
+  outline: none;
 }
 
 .file-picker {
@@ -545,10 +566,9 @@ select option {
 }
 
 .remember-password input {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   margin: 0;
-  accent-color: var(--accent);
 }
 
 #connect-dialog .form-error {
@@ -644,6 +664,10 @@ select option {
   box-shadow: none;
 }
 
+#file-editor:focus-visible {
+  outline-offset: calc(-1 * (var(--focus-ring-width) + var(--focus-ring-offset)));
+}
+
 #editor-error {
   margin: 0;
   padding: 0 22px;
@@ -696,7 +720,7 @@ dialog.wide-dialog {
 }
 
 .ssh-config-row:last-child { border-bottom: 0; }
-.ssh-config-row > input { flex: none; width: auto; margin-top: 7px; accent-color: var(--accent); cursor: pointer; }
+.ssh-config-row > input { flex: none; width: 16px; margin-top: 7px; cursor: pointer; }
 .ssh-config-row > span { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
 .ssh-config-row input[type="text"] { padding: 6px 10px; font-size: var(--font-size-sm); }
 .ssh-config-row .ui-select-trigger { height: 30px; padding: 0 10px; font-size: var(--font-size-sm); }
@@ -1272,6 +1296,7 @@ dialog.wide-dialog {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 0 24px;
   margin-top: 8px;
 }
 
