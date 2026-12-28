@@ -46,6 +46,7 @@ import {
 } from "./ui/terminalTools.ts";
 import { initSettingsUI, openMetricsSettingsDialog, openSettingsDialog } from "./ui/settings.ts";
 import { initCustomSelects } from "./ui/selects.ts";
+import { applyPersistedLayout, initLayoutPersistence } from "./ui/layout.ts";
 import { initShortcuts, openShortcutsDialog } from "./ui/shortcuts.ts";
 import { initUpdaterUI } from "./ui/updater.ts";
 
@@ -215,6 +216,8 @@ await Promise.all([
     })
     .catch(() => undefined),
 ]);
+applyPersistedLayout();
+initLayoutPersistence();
 initAdminLaunchControls();
 void api.syncTrayLanguage(getLanguage()).catch(() => undefined);
 onLanguageChange(() => void api.syncTrayLanguage(getLanguage()).catch(() => undefined));

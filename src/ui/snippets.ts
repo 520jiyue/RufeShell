@@ -4,6 +4,7 @@ import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
 import type { CommandSnippet, Session } from "../types.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
 import { applyTemplateVariables, extractTemplateVariables } from "../utils/sensitive.ts";
+import { setSelectValue } from "./selects.ts";
 
 let editingSnippetId: string | null = null;
 let pendingVarSnippet: { snippet: CommandSnippet; execute: boolean } | null = null;
@@ -30,7 +31,7 @@ export function renderSnippets(): void {
   groupSelect.innerHTML =
     `<option value="all">${escapeHtml(t("sidebar.allGroups"))}</option>` +
     groups.map(group => `<option value="${escapeHtml(group)}">${escapeHtml(group)}</option>`).join("");
-  groupSelect.value = groups.includes(currentGroup) ? currentGroup : "all";
+  setSelectValue(groupSelect, groups.includes(currentGroup) ? currentGroup : "all");
 
   const query = state.snippetSearch.trim().toLowerCase();
   const list = state.workbench.snippets.filter(snippet => {
@@ -84,7 +85,7 @@ function resetSnippetForm(snippet?: CommandSnippet): void {
   $("#snippet-form-title").textContent = t(snippet ? "snippets.formTitleEdit" : "snippets.formTitleNew");
   $<HTMLInputElement>("#snippet-name").value = snippet?.name ?? "";
   $<HTMLInputElement>("#snippet-group").value = snippet?.group ?? t("snippets.groupDefault");
-  $<HTMLSelectElement>("#snippet-shortcut").value = snippet?.shortcut ?? "";
+  setSelectValue($<HTMLSelectElement>("#snippet-shortcut"), snippet?.shortcut ?? "");
   $<HTMLInputElement>("#snippet-desc").value = snippet?.description ?? "";
   $<HTMLTextAreaElement>("#snippet-command").value = snippet?.command ?? "";
   $("#snippet-form").classList.remove("hidden");

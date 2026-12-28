@@ -101,9 +101,9 @@ export function mountShell(): void {
                 <span id="session-address" class="muted"></span>
               </div>
               <div id="session-mode-switcher" class="session-mode-switcher" role="tablist" data-i18n-aria="session.modeAria" aria-label="会话视图模式">
-                <button type="button" class="mode-tab active" data-session-mode="terminal">${icon("terminal")}<span data-i18n="session.modeTerminal">终端</span></button>
-                <button type="button" class="mode-tab" data-session-mode="dual">${icon("columns")}<span data-i18n="session.modeDual">双栏传输</span></button>
-                <button type="button" class="mode-tab" data-session-mode="ops">${icon("activity")}<span data-i18n="session.modeOps">主机运维</span></button>
+                <button type="button" class="mode-tab active" data-session-mode="terminal" data-i18n-title="session.modeTerminal">${icon("terminal")}<span data-i18n="session.modeTerminal">终端</span></button>
+                <button type="button" class="mode-tab" data-session-mode="dual" data-i18n-title="session.modeDual">${icon("columns")}<span data-i18n="session.modeDual">双栏传输</span></button>
+                <button type="button" class="mode-tab" data-session-mode="ops" data-i18n-title="session.modeOps">${icon("activity")}<span data-i18n="session.modeOps">主机运维</span></button>
               </div>
               <div class="toolbar-actions">
                 <div class="toolbar-group" data-i18n-title="session.termTools" title="终端工具">
@@ -358,6 +358,7 @@ export function mountShell(): void {
             </div>
           </section>
         </main>
+        <div id="sidebar-resizer" class="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" data-i18n-aria="layout.resizeSidebarAria" data-i18n-title="layout.resizeSidebarTitle" aria-label="调整服务器侧栏宽度" title="拖动调整服务器侧栏宽度"></div>
       </div>
       <footer class="statusbar">
         <span id="global-status" data-i18n="common.ready">就绪</span>
@@ -598,6 +599,10 @@ export function mountShell(): void {
           <label class="host-field"><span data-i18n="settings.localPrivilege">本地终端权限</span><select id="setting-local-privilege"></select></label>
         </div>
         <p id="settings-priv-note" class="settings-priv-note hidden"></p>
+        <div class="form-row settings-broadcast-row">
+          <label class="host-field"><span data-i18n="settings.broadcastIdle">群发空闲停止（分钟）</span><input id="setting-broadcast-idle" type="number" min="1" max="60" step="1" /></label>
+          <label class="check-pill settings-timeout-option"><input id="setting-broadcast-idle-off" type="checkbox" /><span data-i18n="settings.broadcastIdleOff">关闭群发空闲自动停止</span></label>
+        </div>
         <div class="settings-toggles">
           <label class="check-pill"><input id="setting-auto-reconnect" type="checkbox" /><span data-i18n="settings.autoReconnect">网络波动断开时自动重连（保留终端输出）</span></label>
           <label class="check-pill"><input id="setting-copy-on-select" type="checkbox" /><span data-i18n="settings.copyOnSelect">选中终端文本自动复制到剪贴板</span></label>

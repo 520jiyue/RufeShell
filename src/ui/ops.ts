@@ -25,6 +25,7 @@ import type {
   SystemdUnit,
 } from "../types.ts";
 import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
+import { setSelectValue } from "./selects.ts";
 
 let cachedPorts: ListeningPort[] = [];
 let cachedProcesses: ProcessDetail[] = [];
@@ -58,7 +59,7 @@ function renderWslDistroOptions(session: Session): void {
       name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`,
     ),
   ].join("");
-  select.value = current && distros.includes(current) ? current : "";
+  setSelectValue(select, current && distros.includes(current) ? current : "");
 }
 
 async function syncWslDistroSelector(session: Session): Promise<void> {
@@ -462,7 +463,7 @@ function renderForwardsList(): void {
           <div class="ops-table-row fwd-cols">
             <span class="state-pill ${rule.active ? "active" : "inactive"}">${escapeHtml(kindLabel)}</span>
             <span class="mono">${escapeHtml(routeText)}</span>
-            <span class="mono">${escapeHtml(t("ops.fwdConns", { count: rule.active_connections }))} · ↑${formatBytes(rule.bytes_sent)} ↓${formatBytes(rule.bytes_received)}</span>
+            <span class="ops-fwd-meta">${escapeHtml(t("ops.fwdConns", { count: rule.active_connections }))} · ↑${formatBytes(rule.bytes_sent)} ↓${formatBytes(rule.bytes_received)}</span>
             <div class="ops-row-actions">
               ${
                 rule.active
