@@ -303,14 +303,14 @@ export async function sendSessionInput(
     return;
   }
 
+  if (!batch.live && command === undefined) {
+    await enqueue(source, data, null);
+    return;
+  }
   if (!eligible(source) || blocked(source)) {
     if (group === batch) {
       removeBroadcastTarget(source.id, eligible(source) ? "prompt" : "disconnected");
     }
-    await enqueue(source, data, null);
-    return;
-  }
-  if (!batch.live && command === undefined) {
     await enqueue(source, data, null);
     return;
   }
@@ -376,7 +376,10 @@ export async function sendSessionInput(
           if (!uncertain) recordCommandHistory(target, command, "failed", false);
           removeBroadcastTarget(id, uncertain ? "unknown" : "failed", false);
         } else {
-          removeBroadcastTarget(id, uncertain ? "unknown" : "failed");
+          removeBroadcastTarget(id, uncertain ? "unknown" : "failed", uncertain);
+          if (!uncertain) {
+            notify(`${t("broadcast.targetFailed", { name: target.profile.name })} (${detail})`, true);
+          }
         }
       } finally {
         if (result) delete result.dataset.pending;
@@ -480,7 +483,7 @@ export function initBroadcastInput(): void {
       updateBar();
       armIdleTimer();
       if (live && activeBroadcastSource()) source.terminal.focus();
-      else if (!live) $("#quick-command-input").focus();
+      else if (!live && selectedIds.includes(source.id)) $("#quick-command-input").focus();
     };
     dialog.showModal();
   };

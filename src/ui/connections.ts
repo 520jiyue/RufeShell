@@ -453,6 +453,13 @@ export function initConnections(): void {
     },
     true,
   );
+  const isCardKeyboardFocused = (card: HTMLElement | null): boolean =>
+    Boolean(
+      card &&
+        lastInputWasKeyboard &&
+        document.activeElement instanceof Node &&
+        card.contains(document.activeElement),
+    );
   const connectionList = $("#connection-list");
   connectionList.addEventListener("pointermove", event => {
     if ((event as PointerEvent).pointerType === "touch") return;
@@ -462,7 +469,9 @@ export function initConnections(): void {
   });
   connectionList.addEventListener("pointerleave", () => {
     hoveredActionsCard = null;
-    hideConnectionActions();
+    if (!isCardKeyboardFocused(visibleActionsCard)) {
+      hideConnectionActions();
+    }
   });
   connectionList.addEventListener("focusin", event => {
     if (!lastInputWasKeyboard) return;
@@ -483,7 +492,15 @@ export function initConnections(): void {
       hideConnectionActions();
     }, 0);
   });
-  connectionList.addEventListener("scroll", hideConnectionActions, true);
+  connectionList.addEventListener(
+    "scroll",
+    () => {
+      if (!isCardKeyboardFocused(visibleActionsCard)) {
+        hideConnectionActions();
+      }
+    },
+    true,
+  );
   window.addEventListener("blur", () => {
     hoveredActionsCard = null;
     hideConnectionActions();

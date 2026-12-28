@@ -98,7 +98,7 @@ function renderJumpHosts(): void {
     }
   }
   const canAdd = choice.length > 0 && jumpIds.length < 8;
-  if (!canAdd) choice.add(new Option(t("conn.jumpEmpty"), ""));
+  if (!choice.length) choice.add(new Option(t("conn.jumpEmpty"), ""));
   setSelectDisabled(choice, !canAdd);
   $<HTMLButtonElement>("#jump-add").disabled = choice.disabled;
   jumpIds.forEach((id, index) => {

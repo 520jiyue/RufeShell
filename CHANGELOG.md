@@ -1,5 +1,49 @@
 # Changelog / 更新日志
 
+## v1.3.8
+
+### Features
+- **Window & workbench layout persistence** (PR #6): Saves and restores window position, size, and maximized state across monitors with DPI scaling adaptation and atomic writes (`window-state.json`, delayed show to avoid flash). Persists sidebar width/collapsed state and telemetry/files panel visibility and widths while keeping responsive narrow-window sizing separate from saved preferences.
+- **Improved multi-terminal broadcast workflow** (PR #6): Preserves selected broadcast targets across SSH tab switches (pausing cleanly when focused on non-member/non-terminal tabs), adds configurable idle auto-stop (`1–60` minutes, default `5`, optional disable), isolates delayed errors from superseded broadcast groups, and updates the broadcast toolbar icon.
+- **Unified focus rings & custom control polish** (PR #6): Adds theme-aware `2px` focus rings across light/dark themes, replaces native checkbox/radio styling, makes the sidebar resizer keyboard-focusable, fixes focus clipping in scrollable panels/dialogs, keeps custom `<select>` menus styled across rerenders, adds CJK monospace fallbacks, and refines sidebar action visibility.
+
+### Fixes & Hardening
+- **Settings preview & rollback** (PR #6): Preserves unsaved draft values when switching UI language inside Settings, and rolls back both theme and language previews on cancel/close.
+- **Post-review fixes for PR #6**:
+  - Stopped commands-only broadcast mode from removing the active session when typing a local password/OTP prompt.
+  - Surfaced concrete failure details (e.g., queue-full errors) when live broadcast writes fail.
+  - Treated blank broadcast idle timeout inputs as the default `5` minutes instead of clamping to `1`.
+  - Allowed `Escape`/`Tab` to close custom `<select>` menus even when all options are disabled, and localized the empty fallback label.
+  - Preserved sidebar card actions during `pointerleave` and auto-scroll while keyboard-focused.
+  - Restored the files panel when toggling telemetry off on narrow windows, and stopped appending the empty jump-host option when the 8-hop limit is reached.
+- **Reliability & security hardening** (post-`v1.3.7` fixes):
+  - Always validated transfer destination conflicts (including `Rename` and asymmetric order) and cleaned up `.fps.part` files when cancelling paused partial transfers.
+  - Guarded broadcast receipts against late IPC writes after stop/timeout, and continued forwarding live keystrokes to the source tab after auto-stop.
+  - Validated transitive downstream `ProxyJump` dependents on edits, made `duplicate_connection` atomic with rollback, applied `ProxyJump` `user@host:port` overrides before expanding `%r`/`%p` in `IdentityFile`, and escaped base paths in relative `Include` globs.
+  - Kept the elevated bridge child process handle alive across pipe connections and limited active SSH Agent channels to `32` concurrent channels.
+  - Narrowed terminal reply filtering, localized jump-host dependent lists, and gated Windows credential round-trip tests with `#[cfg(windows)]`.
+
+### 中文说明
+- **窗口与工作台布局持久化**（PR #6）：原子化保存并恢复窗口位置、大小和最大化状态（`window-state.json`，启动时延后显示避免闪烁），支持跨屏恢复与 DPI 缩放适配；持久化侧栏宽度/折叠状态以及遥测、文件面板的显隐与宽度，窄窗自适应缩放不会覆盖手动偏好。
+- **多终端广播交互增强**（PR #6）：切换 SSH 标签时保留群发目标（切至非成员或非终端标签时自动暂停），新增可配置的空闲自动停止（1–60 分钟，默认 5 分钟，可关闭），隔离上一轮群发延迟返回的写入错误，并更换多终端广播图标。
+- **统一焦点环与控件体验优化**（PR #6）：引入适配深浅主题的 `2px` 焦点环、自定义复选框/单选框样式与键盘可聚焦的侧栏拖拽条，修复滚动区与弹窗内焦点裁剪；保持自定义下拉框在重绘后样式一致，补充 CJK 等宽字体回退并优化侧栏操作栏显示时机。
+- **设置预览与回滚修复**（PR #6）：在设置弹窗内切换语言时保留尚未保存的草稿值，取消或关闭时同时回滚主题与语言预览。
+- **PR #6 审查附加修复**：
+  - 命令广播模式下在终端本地输入密码/口令时，不再误将当前会话从群发中移出。
+  - 实时广播写入失败时保留具体错误原因（如队列已满），避免仅显示通用失败提示。
+  - 空闲自动停止输入框留空时恢复默认 `5` 分钟，而非被当作 `0` 钳位成 `1`。
+  - 自定义下拉框全部选项禁用时仍支持 `Escape`/`Tab` 关闭，并按界面语言本地化兜底文案。
+  - 侧栏卡片处于键盘聚焦时，`pointerleave` 与自动滚动不再立即隐藏操作栏。
+  - 窄窗下关闭遥测面板时自动复位并恢复原本开启的文件面板；跳板机达到 8 跳上限时不再往已有列表末尾追加「无可用跳板机」。
+- **可靠性与安全性加固**（`v1.3.7` 后修复合入）：
+  - 传输队列统一执行目标冲突校验（含 `Rename` 与异序场景），取消已暂停的分片传输时清理残留 `.fps.part` 文件。
+  - 群发回执隔离停止/超时后的晚到回调，自动停止后实时按键仍继续发往当前源会话。
+  - 编辑连接时校验全部下游跳板依赖，复制连接支持原子回滚；`ProxyJump` 覆写优先于 `%r`/`%p` 展开，相对路径 `Include` 正确转义通配符。
+  - 保持提权桥接子进程句柄在管道连接期间存活，限制单个活动会话最多并发 `32` 个 SSH Agent 通道。
+  - 收窄终端应答过滤条件，本地化跳板依赖分隔符，并为 Windows 凭据往返测试补充 `#[cfg(windows)]` 门控。
+
+---
+
 ## v1.3.7
 
 ### Features
