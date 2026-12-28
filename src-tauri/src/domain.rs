@@ -321,7 +321,31 @@ impl Default for AlertRule {
 }
 
 pub const DEFAULT_FONT_FAMILY: &str =
-    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", ui-monospace, monospace";
+    "\"Cascadia Mono\", \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", \"Microsoft YaHei UI\", \"PingFang SC\", \"Noto Sans CJK SC\", ui-monospace, monospace";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkbenchLayoutSettings {
+    pub sidebar_width: u32,
+    pub sidebar_collapsed: bool,
+    pub metrics_visible: bool,
+    pub metrics_width: u32,
+    pub files_visible: bool,
+    pub files_width: u32,
+}
+
+impl Default for WorkbenchLayoutSettings {
+    fn default() -> Self {
+        Self {
+            sidebar_width: 252,
+            sidebar_collapsed: false,
+            metrics_visible: true,
+            metrics_width: 256,
+            files_visible: true,
+            files_width: 320,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -347,6 +371,8 @@ pub struct TerminalSettings {
     pub create_backup_on_edit: bool,
     pub verify_transfer_checksum: bool,
     pub alert_rules: Vec<AlertRule>,
+    pub layout: WorkbenchLayoutSettings,
+    pub broadcast_idle_minutes: Option<u16>,
 }
 
 impl Default for TerminalSettings {
@@ -395,6 +421,8 @@ impl Default for TerminalSettings {
                     enabled: true,
                 },
             ],
+            layout: WorkbenchLayoutSettings::default(),
+            broadcast_idle_minutes: Some(5),
         }
     }
 }

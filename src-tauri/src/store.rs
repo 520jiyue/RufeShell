@@ -125,11 +125,13 @@ impl WorkbenchStore {
         if state.schema_version == 0 {
             state.schema_version = WORKBENCH_SCHEMA_VERSION;
         }
+        normalize_broadcast_idle(&mut state);
         Ok(state)
     }
 
     pub fn save(&self, mut state: WorkbenchState) -> Result<(), AppError> {
         state.schema_version = WORKBENCH_SCHEMA_VERSION;
+        normalize_broadcast_idle(&mut state);
         let json = serde_json::to_vec_pretty(&state)
             .map_err(|error| AppError::Storage(error.to_string()))?;
         let temp = self.path.with_extension("json.tmp");
@@ -138,6 +140,12 @@ impl WorkbenchStore {
             fs::copy(&self.path, self.path.with_extension("json.backup")).map_err(storage)?;
         }
         replace_file(&temp, &self.path)
+    }
+}
+
+fn normalize_broadcast_idle(state: &mut WorkbenchState) {
+    if let Some(minutes) = state.settings.broadcast_idle_minutes.as_mut() {
+        *minutes = (*minutes).clamp(1, 60);
     }
 }
 
@@ -226,6 +234,9 @@ mod tests {
         let mut state = store.load().unwrap();
         state.settings.font_size = 16;
         state.settings.theme = "dracula".into();
+        state.settings.layout.sidebar_width = 312;
+        state.settings.layout.files_visible = false;
+        state.settings.broadcast_idle_minutes = Some(99);
         state.history.push(crate::domain::HistoryEntry {
             id: "h1".into(),
             command: "uname -a".into(),
@@ -239,7 +250,23 @@ mod tests {
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.settings.font_size, 16);
         assert_eq!(reloaded.settings.theme, "dracula");
+        assert_eq!(reloaded.settings.layout.sidebar_width, 312);
+        assert!(!reloaded.settings.layout.files_visible);
+        assert_eq!(reloaded.settings.broadcast_idle_minutes, Some(60));
         assert_eq!(reloaded.history.len(), 1);
         assert_eq!(reloaded.history[0].command, "uname -a");
+    }
+
+    #[test]
+    fn legacy_workbench_state_uses_layout_defaults() {
+        let state: crate::domain::WorkbenchState =
+            serde_json::from_str(r#"{"schema_version":1,"settings":{"font_size":15}}"#).unwrap();
+        assert_eq!(state.settings.layout.sidebar_width, 252);
+        assert_eq!(state.settings.layout.metrics_width, 256);
+        assert_eq!(state.settings.layout.files_width, 320);
+        assert!(!state.settings.layout.sidebar_collapsed);
+        assert!(state.settings.layout.metrics_visible);
+        assert!(state.settings.layout.files_visible);
+        assert_eq!(state.settings.broadcast_idle_minutes, Some(5));
     }
 }

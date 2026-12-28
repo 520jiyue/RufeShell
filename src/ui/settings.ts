@@ -1,43 +1,53 @@
 import { api } from "../api.ts";
-import { LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
+import {
+  DEFAULT_BROADCAST_IDLE_MINUTES,
+  normalizeBroadcastIdleMinutes,
+} from "../broadcastSettings.ts";
+import { getLanguage, LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
 import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
 import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, resolveFontPresetValue, TERMINAL_THEMES } from "../themes.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
-import { syncSelectUI } from "./selects.ts";
+import { setSelectDisabled, setSelectValue } from "./selects.ts";
 import { syncLocalAdminToggle } from "./connections.ts";
 import { fetchAndRenderMetrics, restartAllMetricsTimers } from "./metrics.ts";
 import { applySettingsToAllTerminals } from "./terminalTools.ts";
 import { openUpdaterDialog } from "./updater.ts";
+import { refreshBroadcastTimeout } from "./broadcast.ts";
 
-let themeBeforeOpen = "";
-let languageBeforeOpen = "";
+function readSettingsSelects() {
+  return {
+    language: $<HTMLSelectElement>("#setting-language").value,
+    font_family: $<HTMLSelectElement>("#setting-font-family").value,
+    theme: $<HTMLSelectElement>("#setting-theme").value,
+    close_action: $<HTMLSelectElement>("#setting-close-action").value || "ask",
+    local_shell_privilege: $<HTMLSelectElement>("#setting-local-privilege").value || "ask",
+  };
+}
 
-function populateSettingsSelects(): void {
-  const s = state.workbench.settings;
-
+function populateSettingsSelects(s: ReturnType<typeof readSettingsSelects>): void {
   const langSelect = $<HTMLSelectElement>("#setting-language");
-  const currentLang = langSelect.value || s.language || "zh-CN";
+  const currentLang = s.language || "zh-CN";
   langSelect.innerHTML = LANGUAGE_OPTIONS.map(
     item => `<option value="${item.id}">${escapeHtml(item.label)}</option>`,
   ).join("");
-  langSelect.value = currentLang;
+  setSelectValue(langSelect, currentLang);
 
   const fontSelect = $<HTMLSelectElement>("#setting-font-family");
-  const currentFont = fontSelect.value || s.font_family;
+  const currentFont = s.font_family;
   fontSelect.innerHTML = FONT_PRESETS.map(
     item => `<option value='${escapeHtml(item.value)}'>${escapeHtml(getFontLabel(item))}</option>`,
   ).join("");
-  fontSelect.value = resolveFontPresetValue(currentFont);
+  setSelectValue(fontSelect, resolveFontPresetValue(currentFont));
 
   const themeSelect = $<HTMLSelectElement>("#setting-theme");
-  const currentTheme = themeSelect.value || s.theme;
+  const currentTheme = s.theme;
   themeSelect.innerHTML = TERMINAL_THEMES.map(
     item => `<option value="${item.id}">${escapeHtml(getThemeLabel(item))}</option>`,
   ).join("");
-  themeSelect.value = currentTheme;
+  setSelectValue(themeSelect, currentTheme);
 
   const closeActionSelect = $<HTMLSelectElement>("#setting-close-action");
-  const currentCloseAction = closeActionSelect.value || s.close_action || "ask";
+  const currentCloseAction = s.close_action || "ask";
   closeActionSelect.innerHTML = [
     { value: "ask", label: t("settings.closeAsk") },
     { value: "tray", label: t("settings.closeTray") },
@@ -45,13 +55,13 @@ function populateSettingsSelects(): void {
   ]
     .map(item => `<option value="${item.value}">${escapeHtml(item.label)}</option>`)
     .join("");
-  closeActionSelect.value = ["ask", "tray", "exit"].includes(currentCloseAction)
-    ? currentCloseAction
-    : "ask";
+  setSelectValue(
+    closeActionSelect,
+    ["ask", "tray", "exit"].includes(currentCloseAction) ? currentCloseAction : "ask",
+  );
 
   const localPrivilegeSelect = $<HTMLSelectElement>("#setting-local-privilege");
-  localPrivilegeSelect.disabled = false;
-  const currentPrivilege = localPrivilegeSelect.value || s.local_shell_privilege || "ask";
+  const currentPrivilege = s.local_shell_privilege || "ask";
   localPrivilegeSelect.innerHTML = [
     { value: "ask", label: t("settings.privAsk") },
     { value: "standard", label: t("settings.privStandard") },
@@ -59,10 +69,11 @@ function populateSettingsSelects(): void {
   ]
     .map(item => `<option value="${item.value}">${escapeHtml(item.label)}</option>`)
     .join("");
-  localPrivilegeSelect.value = ["ask", "standard", "admin"].includes(currentPrivilege)
-    ? currentPrivilege
-    : "ask";
-  syncSelectUI(localPrivilegeSelect);
+  setSelectValue(
+    localPrivilegeSelect,
+    ["ask", "standard", "admin"].includes(currentPrivilege) ? currentPrivilege : "ask",
+  );
+  setSelectDisabled(localPrivilegeSelect, false);
 
   const privNote = $<HTMLElement>("#settings-priv-note");
   if (state.isElevated) {
@@ -80,15 +91,7 @@ function populateSettingsSelects(): void {
 
 export function openSettingsDialog(): void {
   const s = state.workbench.settings;
-  themeBeforeOpen = s.theme;
-  languageBeforeOpen = s.language;
-
-  $<HTMLSelectElement>("#setting-language").value = "";
-  $<HTMLSelectElement>("#setting-font-family").value = "";
-  $<HTMLSelectElement>("#setting-theme").value = "";
-  $<HTMLSelectElement>("#setting-close-action").value = "";
-  $<HTMLSelectElement>("#setting-local-privilege").value = "";
-  populateSettingsSelects();
+  populateSettingsSelects(s);
 
   $<HTMLInputElement>("#setting-font-size").value = String(s.font_size);
   $<HTMLInputElement>("#setting-copy-on-select").checked = s.copy_on_select;
@@ -99,14 +102,26 @@ export function openSettingsDialog(): void {
   $<HTMLInputElement>("#setting-edit-backup").checked = s.create_backup_on_edit;
   $<HTMLInputElement>("#setting-transfer-checksum").checked = s.verify_transfer_checksum;
   $<HTMLInputElement>("#setting-auto-updates").checked = s.auto_check_updates ?? true;
+  const idleMinutes = normalizeBroadcastIdleMinutes(s.broadcast_idle_minutes);
+  $<HTMLInputElement>("#setting-broadcast-idle").value = String(
+    idleMinutes ?? DEFAULT_BROADCAST_IDLE_MINUTES,
+  );
+  $<HTMLInputElement>("#setting-broadcast-idle").disabled = idleMinutes === null;
+  $<HTMLInputElement>("#setting-broadcast-idle-off").checked = idleMinutes === null;
 
   $<HTMLDialogElement>("#settings-dialog").showModal();
 }
 
 export function openMetricsSettingsDialog(): void {
   const s = state.workbench.settings;
-  $<HTMLSelectElement>("#setting-metrics-interval").value = String(s.metrics_interval_secs);
-  $<HTMLSelectElement>("#setting-metrics-processes").value = String(s.metrics_process_limit);
+  setSelectValue(
+    $<HTMLSelectElement>("#setting-metrics-interval"),
+    String(s.metrics_interval_secs),
+  );
+  setSelectValue(
+    $<HTMLSelectElement>("#setting-metrics-processes"),
+    String(s.metrics_process_limit),
+  );
   $<HTMLInputElement>("#setting-metrics-warn").value = String(s.metrics_warn_percent);
   $<HTMLInputElement>("#setting-metrics-danger").value = String(s.metrics_danger_percent);
 
@@ -138,6 +153,8 @@ export function initSettingsUI(): void {
   const metricsDialog = $<HTMLDialogElement>("#metrics-settings-dialog");
   const themeSelect = $<HTMLSelectElement>("#setting-theme");
   const languageSelect = $<HTMLSelectElement>("#setting-language");
+  const idleInput = $<HTMLInputElement>("#setting-broadcast-idle");
+  const idleOff = $<HTMLInputElement>("#setting-broadcast-idle-off");
 
   themeSelect.addEventListener("change", () => {
     applyAppTheme(themeSelect.value);
@@ -146,36 +163,35 @@ export function initSettingsUI(): void {
   languageSelect.addEventListener("change", () => {
     setLanguage(languageSelect.value, true);
   });
+  idleOff.addEventListener("change", () => {
+    idleInput.disabled = idleOff.checked;
+    if (!idleOff.checked && !idleInput.value) {
+      idleInput.value = String(DEFAULT_BROADCAST_IDLE_MINUTES);
+    }
+  });
 
   onLanguageChange(() => {
     if (dialog.open) {
-      populateSettingsSelects();
+      populateSettingsSelects(readSettingsSelects());
     }
   });
 
   dialog.addEventListener("close", () => {
-    if (themeBeforeOpen && themeBeforeOpen !== state.workbench.settings.theme) {
-      applyAppTheme(state.workbench.settings.theme);
-    }
-    if (languageBeforeOpen && languageBeforeOpen !== state.workbench.settings.language) {
-      setLanguage(state.workbench.settings.language, true);
-    }
+    const saved = state.workbench.settings;
+    if (themeSelect.value !== saved.theme) applyAppTheme(saved.theme);
+    if (getLanguage() !== saved.language) setLanguage(saved.language, true);
   });
 
   $("#settings-form").addEventListener("submit", event => {
     event.preventDefault();
-    const nextLang = setLanguage(languageSelect.value, false);
-
-    const localPrivValue = $<HTMLSelectElement>("#setting-local-privilege").value || "ask";
+    const selections = readSettingsSelects();
+    const nextLang = setLanguage(selections.language, false);
 
     state.workbench.settings = {
       ...state.workbench.settings,
+      ...selections,
       language: nextLang,
-      close_action: $<HTMLSelectElement>("#setting-close-action").value || "ask",
-      local_shell_privilege: localPrivValue,
-      font_family: $<HTMLSelectElement>("#setting-font-family").value,
       font_size: Math.max(11, Math.min(24, Number($<HTMLInputElement>("#setting-font-size").value) || 14)),
-      theme: themeSelect.value,
       copy_on_select: $<HTMLInputElement>("#setting-copy-on-select").checked,
       right_click_paste: $<HTMLInputElement>("#setting-right-click-paste").checked,
       auto_reconnect: $<HTMLInputElement>("#setting-auto-reconnect").checked,
@@ -184,14 +200,16 @@ export function initSettingsUI(): void {
       create_backup_on_edit: $<HTMLInputElement>("#setting-edit-backup").checked,
       verify_transfer_checksum: $<HTMLInputElement>("#setting-transfer-checksum").checked,
       auto_check_updates: $<HTMLInputElement>("#setting-auto-updates").checked,
+      broadcast_idle_minutes: idleOff.checked
+        ? null
+        : normalizeBroadcastIdleMinutes(idleInput.value),
     };
 
-    themeBeforeOpen = state.workbench.settings.theme;
-    languageBeforeOpen = nextLang;
     setLanguage(nextLang, true);
     void api.syncTrayLanguage(nextLang).catch(() => undefined);
     syncLocalAdminToggle();
     applySettingsToAllTerminals();
+    refreshBroadcastTimeout();
     void persistWorkbenchState();
     dialog.close();
     notify(t("settings.saved"));

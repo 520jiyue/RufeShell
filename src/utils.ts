@@ -59,36 +59,38 @@ export interface HorizontalResizerOptions {
   panel: HTMLElement;
   direction: 1 | -1;
   minWidth: number;
-  maxWidth: number;
-  getAvailableWidth: () => number;
-  onFinish: () => void;
+  getMaxWidth: () => number;
+  onResize: (width: number) => void;
+  onFinish: (width: number) => void;
 }
 
 export function attachHorizontalResizer(options: HorizontalResizerOptions): void {
-  const { resizer, panel, direction, minWidth, maxWidth, getAvailableWidth, onFinish } = options;
+  const { resizer, panel, direction, minWidth, getMaxWidth, onResize, onFinish } = options;
 
   resizer.addEventListener("pointerdown", event => {
-    event.preventDefault();
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (resizer.tabIndex < 0) event.preventDefault();
+    resizer.setPointerCapture(event.pointerId);
     const startX = event.clientX;
     const startWidth = panel.getBoundingClientRect().width;
-    const availableWidth = getAvailableWidth();
+    const upperBound = Math.max(minWidth, getMaxWidth());
+    let width = startWidth;
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
       const delta = (moveEvent.clientX - startX) * direction;
-      const upperBound = Math.max(minWidth, Math.min(maxWidth, availableWidth - 300));
-      const width = Math.max(minWidth, Math.min(upperBound, startWidth + delta));
-      panel.style.width = `${width}px`;
+      width = Math.round(Math.max(minWidth, Math.min(upperBound, startWidth + delta)));
+      onResize(width);
     };
 
-    const onStop = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onStop);
-      window.removeEventListener("pointercancel", onStop);
-      onFinish();
+    const onStop = (stopEvent: PointerEvent) => {
+      if (stopEvent.pointerId !== event.pointerId) return;
+      resizer.removeEventListener("pointermove", onMove);
+      resizer.removeEventListener("lostpointercapture", onStop);
+      if (width !== startWidth) onFinish(width);
     };
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onStop);
-    window.addEventListener("pointercancel", onStop);
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("lostpointercapture", onStop);
   });
 }

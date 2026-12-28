@@ -157,6 +157,15 @@ export type LanguageId = "zh-CN" | "en";
 export type CloseAction = "ask" | "tray" | "exit";
 export type LocalShellPrivilege = "ask" | "standard" | "admin";
 
+export interface WorkbenchLayoutSettings {
+  sidebar_width: number;
+  sidebar_collapsed: boolean;
+  metrics_visible: boolean;
+  metrics_width: number;
+  files_visible: boolean;
+  files_width: number;
+}
+
 export interface TerminalSettings {
   language: LanguageId | string;
   close_action: CloseAction | string;
@@ -179,6 +188,8 @@ export interface TerminalSettings {
   create_backup_on_edit: boolean;
   verify_transfer_checksum: boolean;
   alert_rules: AlertRule[];
+  layout: WorkbenchLayoutSettings;
+  broadcast_idle_minutes: number | null;
 }
 
 export interface WorkbenchState {

@@ -4,7 +4,7 @@ import { defaultConnectionMeta, flushWorkbenchState, getConnectionMeta, state } 
 import type { AuthKind, Connection, ProxyKind, Session } from "../types.ts";
 import { icon } from "../icons.ts";
 import { initSshAuth } from "./sshAuth.ts";
-import { syncSelectUI } from "./selects.ts";
+import { setSelectDisabled, setSelectValue } from "./selects.ts";
 import { $, notify } from "../utils.ts";
 
 export interface DialogCallbacks {
@@ -66,7 +66,7 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
     $<HTMLInputElement>('[name="favorite"]').checked = meta.favorite;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = meta.auto_reconnect ?? true;
     $<HTMLInputElement>('[name="agent_forward"]').checked = meta.agent_forward;
-    $<HTMLSelectElement>('[name="proxy_kind"]').value = meta.proxy?.kind ?? "none";
+    setSelectValue($<HTMLSelectElement>('[name="proxy_kind"]'), meta.proxy?.kind ?? "none");
     $<HTMLInputElement>('[name="proxy_host"]').value = meta.proxy?.host ?? "";
     $<HTMLInputElement>('[name="proxy_port"]').value = String(meta.proxy?.port ?? 8080);
     $<HTMLInputElement>('[name="proxy_username"]').value = meta.proxy?.username ?? "";
@@ -75,7 +75,7 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
     $<HTMLInputElement>('[name="port"]').value = "22";
     $<HTMLInputElement>('[name="auth"][value="password"]').checked = true;
     $<HTMLInputElement>('[name="auto_reconnect"]').checked = true;
-    $<HTMLSelectElement>('[name="proxy_kind"]').value = "none";
+    setSelectValue($<HTMLSelectElement>('[name="proxy_kind"]'), "none");
     $<HTMLInputElement>('[name="proxy_port"]').value = "8080";
     setAuthFieldsVisibility("password", false);
   }
@@ -97,9 +97,9 @@ function renderJumpHosts(): void {
       choice.add(new Option(label(profile), profile.id));
     }
   }
-  choice.disabled = !choice.length || jumpIds.length >= 8;
-  if (!choice.length) choice.add(new Option(t("conn.jumpEmpty"), ""));
-  syncSelectUI(choice);
+  const canAdd = choice.length > 0 && jumpIds.length < 8;
+  if (!canAdd) choice.add(new Option(t("conn.jumpEmpty"), ""));
+  setSelectDisabled(choice, !canAdd);
   $<HTMLButtonElement>("#jump-add").disabled = choice.disabled;
   jumpIds.forEach((id, index) => {
     const profile = state.connections.get(id);
