@@ -8,6 +8,7 @@ export function normalizeBroadcastIdleMinutes(
 ): number | null {
   if (value === undefined) return fallback;
   if (value === null) return null;
+  if (typeof value === "string" && value.trim() === "") return fallback;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.round(

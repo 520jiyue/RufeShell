@@ -105,6 +105,7 @@ export function setPanelVisibility(kind: PanelKind, visible: boolean): void {
   if (kind === "metrics") {
     layout.metrics_visible = visible;
     if (visible && $("#session-view").clientWidth < BOTH_PANELS_MIN_WIDTH) filesAutoHidden = true;
+    else if (!visible) filesAutoHidden = false;
   } else {
     filesAutoHidden = false;
     layout.files_visible = visible;

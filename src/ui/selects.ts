@@ -1,5 +1,5 @@
 import { icon } from "../icons.ts";
-import { onLanguageChange } from "../i18n/index.ts";
+import { getLanguage, onLanguageChange } from "../i18n/index.ts";
 import { escapeHtml } from "../utils.ts";
 
 let activeMenu: {
@@ -15,7 +15,7 @@ function selectedOptionLabel(select: HTMLSelectElement): string {
     select.selectedOptions[0] ??
     select.options[select.selectedIndex] ??
     select.options[0];
-  return option?.textContent?.trim() || "请选择";
+  return option?.textContent?.trim() || (getLanguage() === "en" ? "Select" : "请选择");
 }
 
 function wrapperClasses(select: HTMLSelectElement, wrapper: HTMLElement): void {
@@ -216,12 +216,6 @@ function openSelectMenu(select: HTMLSelectElement, trigger: HTMLButtonElement): 
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const items = [
-      ...menu.querySelectorAll<HTMLButtonElement>(".ui-select-option:not(:disabled)"),
-    ];
-    if (!items.length) return;
-    const focusedIndex = items.indexOf(document.activeElement as HTMLButtonElement);
-
     if (event.key === "Escape" || event.key === "Tab") {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -229,7 +223,15 @@ function openSelectMenu(select: HTMLSelectElement, trigger: HTMLButtonElement): 
       }
       closeActiveSelectMenu();
       trigger.focus();
-    } else if (event.key === "ArrowDown") {
+      return;
+    }
+    const items = [
+      ...menu.querySelectorAll<HTMLButtonElement>(".ui-select-option:not(:disabled)"),
+    ];
+    if (!items.length) return;
+    const focusedIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+
+    if (event.key === "ArrowDown") {
       event.preventDefault();
       items[(focusedIndex + 1 + items.length) % items.length]?.focus();
     } else if (event.key === "ArrowUp") {
