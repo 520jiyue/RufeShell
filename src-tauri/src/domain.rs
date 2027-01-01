@@ -352,6 +352,7 @@ impl Default for WorkbenchLayoutSettings {
 pub struct TerminalSettings {
     pub language: String,
     pub close_action: String,
+    pub remember_window: bool,
     pub local_shell_privilege: String,
     pub auto_check_updates: bool,
     pub font_family: String,
@@ -380,6 +381,7 @@ impl Default for TerminalSettings {
         Self {
             language: "zh-CN".into(),
             close_action: "ask".into(),
+            remember_window: true,
             local_shell_privilege: "ask".into(),
             auto_check_updates: true,
             font_family: DEFAULT_FONT_FAMILY.into(),
@@ -619,6 +621,29 @@ pub struct ListeningPort {
     pub process_name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct FileLockHolder {
+    pub pid: u32,
+    pub name: String,
+    pub app_type: String,
+    pub service_name: Option<String>,
+    pub executable_path: Option<String>,
+    pub user: Option<String>,
+    pub fd: Option<String>,
+    pub matched_paths: Vec<String>,
+    pub critical: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileLockReport {
+    pub target_path: String,
+    pub is_dir: bool,
+    pub scanned_files: usize,
+    pub truncated: bool,
+    pub source: String,
+    pub holders: Vec<FileLockHolder>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct WorkbenchState {
@@ -778,6 +803,7 @@ mod tests {
         assert_eq!(parsed.language, "en");
         assert_eq!(parsed.font_size, 15);
         assert_eq!(parsed.close_action, "ask");
+        assert!(parsed.remember_window);
         assert_eq!(parsed.local_shell_privilege, "ask");
         assert!(parsed.auto_check_updates);
     }

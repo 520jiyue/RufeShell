@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -72,6 +72,7 @@ impl MonitorArea {
 pub struct WindowStateManager {
     path: Arc<PathBuf>,
     latest: Arc<Mutex<Option<SavedWindowState>>>,
+    enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
 }
 
@@ -86,6 +87,8 @@ impl WindowStateManager {
         Self {
             path: Arc::new(path),
             latest: Arc::new(Mutex::new(saved)),
+            // Ignore startup move/resize events until restore has finished.
+            enabled: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -109,10 +112,11 @@ impl WindowStateManager {
         let Some((position, size)) = restore_rect(&saved, &monitors, primary.as_ref()) else {
             return;
         };
-        let _ = window.set_size(Size::Physical(PhysicalSize::new(size.0, size.1)));
+        // Move first so Windows applies the target monitor's DPI before sizing.
         let _ = window.set_position(Position::Physical(PhysicalPosition::new(
             position.0, position.1,
         )));
+        let _ = window.set_size(Size::Physical(PhysicalSize::new(size.0, size.1)));
         if saved.maximized {
             let _ = window.maximize();
         }
@@ -123,7 +127,15 @@ impl WindowStateManager {
         if !matches!(window.is_minimized(), Ok(false)) {
             return;
         }
-        let Ok(maximized) = window.is_maximized() else {
+        // On Windows WM_WINDOWPOSCHANGED arrives before WM_SIZE updates Tao's
+        // cached maximized flag. Never store that transition as the normal rect.
+        #[cfg(windows)]
+        let maximized = window.hwnd().map(|hwnd| unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd.0) != 0
+        });
+        #[cfg(not(windows))]
+        let maximized = window.is_maximized();
+        let Ok(maximized) = maximized else {
             return;
         };
         if maximized {
@@ -175,7 +187,18 @@ impl WindowStateManager {
         });
     }
 
+    pub fn set_enabled<R: Runtime>(&self, window: &Window<R>, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if enabled {
+            self.schedule_save(window);
+        }
+    }
+
     pub fn schedule_save<R: Runtime>(&self, window: &Window<R>) {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return;
+        }
         self.capture(window);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let manager = self.clone();
@@ -188,6 +211,9 @@ impl WindowStateManager {
     }
 
     pub fn capture_and_save<R: Runtime>(&self, window: &Window<R>) -> Result<(), String> {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.capture(window);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.save_latest()

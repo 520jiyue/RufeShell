@@ -104,6 +104,7 @@ Click any module below to expand full capabilities:
 - **Native SSH Interactive Terminal**: Multi-tabbed `russh` client supporting password, OpenSSH private keys, and encrypted key passphrases (optionally saved in Credential Manager or prompted on connect), plus automatic terminal resize sync and keepalive.
 - **Host Key Verification**: Displays the server's SHA-256 public key fingerprint on first connect (`Trust Once` or `Trust & Save`) and blocks connections if a saved key changes.
 - **Auto Reconnect**: Preserves terminal scrollback on network drops and retries based on configurable timeout and max-attempt limits, plus one-click manual reconnect.
+- **Window memory**: RufeShell restores the last window size, position, and maximized state by default. Press `Ctrl + ,`, clear **Remember window size and position**, and save to use the default window layout on the next launch.
 - **Unified Local Terminals**: Launch native Windows ConPTY tabs for **PowerShell** (`pwsh.exe` / `powershell.exe`), **CMD**, and **WSL** (opens Linux home `~` cleanly with distro switcher) alongside SSH sessions.
 - **GPU WebGL Rendering & Contrast Guard**: Powered by `@xterm/addon-webgl`, micro-batched PTY output coalescing, automatic `minimumContrastRatio` enforcement, and synced PTY resize for smooth high-throughput logs and crisp colors.
 - **Flexible Privilege & UAC Control**:
@@ -183,9 +184,11 @@ Click any module below to expand full capabilities:
 | | `Ctrl + =` / `-` | Increase / Decrease font size |
 | | `Ctrl + E` | Toggle SFTP files panel |
 | | `Ctrl + M` | Toggle Host Telemetry panel |
+| **Files and operations** | `Ctrl + F` / `F5` | Focus the current list filter / refresh the current list |
+| | `Ctrl + L` / `Alt + ↑` | Focus the path field / go to the parent directory in the SFTP sidebar |
 | **Commands** | `Ctrl + H` | Open command history |
 | | `Ctrl + K` | Open command snippets |
-| | `Alt + 1` ~ `9` | Trigger bound snippet |
+| | `Alt + 1` ~ `9` | Run the bound snippet once per keypress while a connected terminal has focus |
 | | `↑` / `↓` | Quick recall history inside terminal |
 
 </details>
@@ -231,6 +234,10 @@ npm run tauri build
 ```powershell
 # TypeScript check & Vite build
 npm run build
+
+# UI regressions and performance tests with simulated data
+npm run test:ui
+npm run test:perf
 
 # Rust unit & integration tests
 cargo test --manifest-path src-tauri/Cargo.toml

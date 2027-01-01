@@ -764,7 +764,7 @@ Host *
         .unwrap();
 
         let (bundle, skipped) =
-            prepare_import(entries.clone(), selections(), &[existing_edge.clone()]).unwrap();
+            prepare_import(entries.clone(), selections(), std::slice::from_ref(&existing_edge)).unwrap();
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].alias, "edge");
         assert_eq!(skipped[0].reason, "duplicate");
@@ -775,7 +775,7 @@ Host *
 
         let mut workbench = crate::domain::WorkbenchState::default();
         let imported =
-            crate::unpack_connections(bundle, &[existing_edge.clone()], &mut workbench).unwrap();
+            crate::unpack_connections(bundle, std::slice::from_ref(&existing_edge), &mut workbench).unwrap();
         assert_eq!(imported.len(), 2);
         let relay = imported
             .iter()

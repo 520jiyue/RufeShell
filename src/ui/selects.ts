@@ -338,10 +338,11 @@ export function initCustomSelects(): void {
   );
 
   const observer = new MutationObserver(mutations => {
+    if (activeMenu && !activeMenu.trigger.isConnected) closeActiveSelectMenu();
     for (const mutation of mutations) {
-      if (activeMenu && !activeMenu.trigger.isConnected) closeActiveSelectMenu();
-
       const target = mutation.target;
+      // These high-frequency renderers never create select controls.
+      if (target instanceof Element && target.closest(".xterm, .file-list, .dual-list, .dual-diff-list, .ops-table-list, .connection-list")) continue;
       if (target instanceof HTMLSelectElement) {
         if (
           activeMenu?.select === target &&

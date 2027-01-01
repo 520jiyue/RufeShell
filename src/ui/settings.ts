@@ -4,7 +4,7 @@ import {
   normalizeBroadcastIdleMinutes,
 } from "../broadcastSettings.ts";
 import { getLanguage, LANGUAGE_OPTIONS, onLanguageChange, setLanguage, t } from "../i18n/index.ts";
-import { getActiveSession, persistWorkbenchState, state } from "../state.ts";
+import { flushWorkbenchState, getActiveSession, persistWorkbenchState, state } from "../state.ts";
 import { applyAppTheme, FONT_PRESETS, getFontLabel, getThemeLabel, resolveFontPresetValue, TERMINAL_THEMES } from "../themes.ts";
 import { $, escapeHtml, notify } from "../utils.ts";
 import { setSelectDisabled, setSelectValue } from "./selects.ts";
@@ -94,6 +94,7 @@ export function openSettingsDialog(): void {
   populateSettingsSelects(s);
 
   $<HTMLInputElement>("#setting-font-size").value = String(s.font_size);
+  $<HTMLInputElement>("#setting-remember-window").checked = s.remember_window;
   $<HTMLInputElement>("#setting-copy-on-select").checked = s.copy_on_select;
   $<HTMLInputElement>("#setting-right-click-paste").checked = s.right_click_paste;
   $<HTMLInputElement>("#setting-auto-reconnect").checked = s.auto_reconnect;
@@ -191,6 +192,7 @@ export function initSettingsUI(): void {
       ...state.workbench.settings,
       ...selections,
       language: nextLang,
+      remember_window: $<HTMLInputElement>("#setting-remember-window").checked,
       font_size: Math.max(11, Math.min(24, Number($<HTMLInputElement>("#setting-font-size").value) || 14)),
       copy_on_select: $<HTMLInputElement>("#setting-copy-on-select").checked,
       right_click_paste: $<HTMLInputElement>("#setting-right-click-paste").checked,
@@ -210,7 +212,7 @@ export function initSettingsUI(): void {
     syncLocalAdminToggle();
     applySettingsToAllTerminals();
     refreshBroadcastTimeout();
-    void persistWorkbenchState();
+    void flushWorkbenchState();
     dialog.close();
     notify(t("settings.saved"));
   });

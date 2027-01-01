@@ -16,6 +16,8 @@ interface SearchMatch {
 
 let searchMatches: SearchMatch[] = [];
 let searchMatchIndex = -1;
+let searchTimer: number | undefined;
+const commandDrafts = new WeakMap<Session, string>();
 
 const SHELL_ERROR_PATTERN =
   /(command not found|permission denied|no such file or directory|syntax error|not permitted|未找到命令|权限不够)/i;
@@ -274,7 +276,7 @@ export function applySettingsToAllTerminals(): void {
     session.terminal.options.fontFamily = font_family;
     session.terminal.options.fontSize = font_size;
     session.terminal.options.theme = resolvedTheme;
-    session.fit.fit();
+    if (getActiveSession() === session && session.mode === "terminal") session.fit.fit();
   }
 }
 
@@ -317,13 +319,26 @@ function jumpToMatch(session: Session, index: number): void {
   searchMatchIndex = (index + searchMatches.length) % searchMatches.length;
   const match = searchMatches[searchMatchIndex];
   session.terminal.scrollToLine(Math.max(0, match.line - 3));
-  session.terminal.select(match.col, match.line, match.length);
+  // String offsets are UTF-16 indices. xterm selects cells, including wide glyphs.
+  const line = session.terminal.buffer.active.getLine(match.line);
+  if (!line) return;
+  let offset = 0;
+  let col = 0;
+  let end = 0;
+  for (let i = 0; i < line.length && offset < match.col + match.length; i++) {
+    const cell = line.getCell(i);
+    if (!cell || !cell.getWidth()) continue;
+    if (offset <= match.col) col = i;
+    offset += cell.getChars().length || 1;
+    end = i + cell.getWidth();
+  }
+  if (end > col) session.terminal.select(col, match.line, end - col);
   $("#terminal-search-count").textContent = `${searchMatchIndex + 1} / ${searchMatches.length}`;
 }
 
 export function openTerminalSearch(): void {
   const session = getActiveSession();
-  if (!session) return;
+  if (session?.mode !== "terminal") return;
   $("#terminal-search-bar").classList.remove("hidden");
   const input = $<HTMLInputElement>("#terminal-search-input");
   input.focus();
@@ -333,8 +348,24 @@ export function openTerminalSearch(): void {
   }
 }
 
-export function closeTerminalSearch(): void {
+function resetTerminalSearch(): void {
+  window.clearTimeout(searchTimer);
+  searchTimer = undefined;
+  searchMatches = [];
+  searchMatchIndex = -1;
+  $("#terminal-search-count").textContent = "0 / 0";
   $("#terminal-search-bar").classList.add("hidden");
+}
+
+export function activateTerminalTools(session: Session | undefined): void {
+  resetTerminalSearch();
+  $<HTMLInputElement>("#terminal-search-input").value = "";
+  state.historyCursor = -1;
+  $<HTMLInputElement>("#quick-command-input").value = session ? commandDrafts.get(session) ?? "" : "";
+}
+
+export function closeTerminalSearch(): void {
+  resetTerminalSearch();
   getActiveSession()?.terminal.focus();
 }
 
@@ -357,11 +388,16 @@ export function initTerminalTools(): void {
   });
 
   const triggerSearch = () => {
+    window.clearTimeout(searchTimer);
+    searchTimer = undefined;
     const session = getActiveSession();
     if (session) runTerminalSearch(session, searchInput.value, searchCase.checked);
   };
 
-  searchInput.addEventListener("input", triggerSearch);
+  searchInput.addEventListener("input", () => {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(triggerSearch, 65);
+  });
   searchCase.addEventListener("change", triggerSearch);
 
   searchInput.addEventListener("keydown", event => {
@@ -369,9 +405,9 @@ export function initTerminalTools(): void {
     if (event.key === "Escape") {
       event.preventDefault();
       closeTerminalSearch();
-    } else if (event.key === "Enter" && session) {
+    } else if (event.key === "Enter" && session && !event.isComposing) {
       event.preventDefault();
-      if (!searchMatches.length) {
+      if (searchTimer !== undefined || !searchMatches.length) {
         triggerSearch();
       } else {
         jumpToMatch(session, searchMatchIndex + (event.shiftKey ? -1 : 1));
@@ -380,52 +416,64 @@ export function initTerminalTools(): void {
   });
 
   $("#terminal-search-prev").addEventListener("click", () => {
+    if (searchTimer !== undefined) return triggerSearch();
     const session = getActiveSession();
     if (session) jumpToMatch(session, searchMatchIndex - 1);
   });
 
   $("#terminal-search-next").addEventListener("click", () => {
+    if (searchTimer !== undefined) return triggerSearch();
     const session = getActiveSession();
     if (session) jumpToMatch(session, searchMatchIndex + 1);
   });
 
   // Quick Command Bar (with Up/Down arrow history navigation)
   const cmdInput = $<HTMLInputElement>("#quick-command-input");
-  cmdInput.addEventListener("keydown", event => {
-    const commands = getDeduplicatedCommands();
-    if (event.key === "ArrowUp") {
-      if (!commands.length) return;
-      event.preventDefault();
-      state.historyCursor = Math.min(commands.length - 1, state.historyCursor + 1);
-      cmdInput.value = commands[state.historyCursor];
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (state.historyCursor <= 0) {
-        state.historyCursor = -1;
-        cmdInput.value = "";
-      } else {
-        state.historyCursor -= 1;
-        cmdInput.value = commands[state.historyCursor] ?? "";
-      }
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      const command = cmdInput.value;
-      const session = getActiveSession();
-      if (!command.trim() || !session) return;
-      cmdInput.value = "";
-      state.historyCursor = -1;
-      void sendCommandToSession(session, command, true);
-      session.terminal.focus();
-    }
-  });
-
-  $("#quick-command-send").addEventListener("click", () => {
-    const command = cmdInput.value;
+  cmdInput.addEventListener("input", () => {
+    state.historyCursor = -1;
     const session = getActiveSession();
+    if (session) commandDrafts.set(session, cmdInput.value);
+  });
+  const submitCommand = () => {
+    const session = getActiveSession();
+    const command = cmdInput.value;
     if (!command.trim() || !session) return;
+    if (session.status !== "connected") {
+      notify(t("term.notConnected"), true);
+      return;
+    }
+    commandDrafts.delete(session);
     cmdInput.value = "";
     state.historyCursor = -1;
     void sendCommandToSession(session, command, true);
     session.terminal.focus();
+  };
+  cmdInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    const session = getActiveSession();
+    if (!session) return;
+    if (event.key === "ArrowUp") {
+      const commands = getDeduplicatedCommands();
+      if (!commands.length) return;
+      event.preventDefault();
+      if (state.historyCursor === -1) commandDrafts.set(session, cmdInput.value);
+      state.historyCursor = Math.min(commands.length - 1, state.historyCursor + 1);
+      cmdInput.value = commands[state.historyCursor];
+    } else if (event.key === "ArrowDown") {
+      if (state.historyCursor === -1) return;
+      event.preventDefault();
+      if (state.historyCursor <= 0) {
+        state.historyCursor = -1;
+        cmdInput.value = commandDrafts.get(session) ?? "";
+      } else {
+        state.historyCursor -= 1;
+        cmdInput.value = getDeduplicatedCommands()[state.historyCursor] ?? "";
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      submitCommand();
+    }
   });
+
+  $("#quick-command-send").addEventListener("click", submitCommand);
 }

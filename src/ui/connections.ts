@@ -28,15 +28,35 @@ import { openConnectionDialog } from "./dialogs.ts";
 import { recordSidebarState } from "./layout.ts";
 import { setSelectValue } from "./selects.ts";
 import { connectSsh } from "./sshAuth.ts";
-import { createSession, openLocalTerminalSession } from "./sessions.ts";
+import { createSession, loadTerminalRuntime, openLocalTerminalSession } from "./sessions.ts";
 
-function getProfileSessionStatus(profileId: string): Status | null {
-  for (const session of state.sessions.values()) {
-    if (session.profile.id === profileId && session.status !== "closed") {
-      return session.status;
+const collator = new Intl.Collator("zh-CN");
+const cards = new Map<string, { node: HTMLElement; key: string }>();
+
+function liveProfiles(): Map<string, Status> {
+  const result = new Map<string, Status>();
+  for (const { profile, status } of state.sessions.values()) {
+    if (status !== "closed" && !result.has(profile.id)) result.set(profile.id, status);
+  }
+  return result;
+}
+
+export function syncConnectionStatuses(): void {
+  const active = liveProfiles();
+  for (const [id, { node }] of cards) {
+    const status = active.get(id);
+    if (!status && !node.classList.contains("has-session")) continue;
+    node.classList.toggle("has-session", Boolean(status));
+    const dot = node.querySelector<HTMLElement>(".connection-live-dot");
+    if (!status) {
+      dot?.remove();
+    } else if (!dot || !dot.classList.contains(status)) {
+      const indicator = dot ?? document.createElement("span");
+      indicator.className = `connection-live-dot ${status}`;
+      indicator.title = t("sidebar.liveSession");
+      if (!dot) $(".server-icon", node).append(indicator);
     }
   }
-  return null;
 }
 
 function showSshConfigPreview(): void {
@@ -141,33 +161,24 @@ function showSshConfigPreview(): void {
   void preview(null);
 }
 
-function getAllGroups(): string[] {
-  const groups = new Set<string>();
-  for (const profile of state.connections.values()) {
-    const group = getConnectionMeta(profile.id).group.trim();
-    if (group) groups.add(group);
-  }
-  return [...groups].sort((a, b) => a.localeCompare(b, "zh-CN"));
-}
-
-function sortConnections(profiles: Connection[]): Connection[] {
+function sortConnections(profiles: Connection[], metadata: Map<string, ReturnType<typeof getConnectionMeta>>): Connection[] {
   return [...profiles].sort((a, b) => {
-    const ma = getConnectionMeta(a.id);
-    const mb = getConnectionMeta(b.id);
+    const ma = metadata.get(a.id)!;
+    const mb = metadata.get(b.id)!;
     if (state.connectionSort === "favorite") {
       if (ma.favorite !== mb.favorite) return ma.favorite ? -1 : 1;
-      return a.name.localeCompare(b.name, "zh-CN");
+      return collator.compare(a.name, b.name);
     }
     if (state.connectionSort === "group") {
       const ga = ma.group || "zzz";
       const gb = mb.group || "zzz";
-      const cmp = ga.localeCompare(gb, "zh-CN");
-      return cmp !== 0 ? cmp : a.name.localeCompare(b.name, "zh-CN");
+      const cmp = collator.compare(ga, gb);
+      return cmp !== 0 ? cmp : collator.compare(a.name, b.name);
     }
     if (state.connectionSort === "recent") {
       return (b.updated_at ?? 0) - (a.updated_at ?? 0);
     }
-    return a.name.localeCompare(b.name, "zh-CN");
+    return collator.compare(a.name, b.name);
   });
 }
 
@@ -197,9 +208,8 @@ function dismissConnectionActions(card: HTMLElement): void {
   card.querySelector<HTMLButtonElement>(".connection-open")?.focus({ preventScroll: true });
 }
 
-function renderWelcomeRecents(): void {
+function renderWelcomeRecents(profiles: Connection[]): void {
   const container = $("#welcome-recents");
-  const profiles = sortConnections([...state.connections.values()]).slice(0, 4);
   if (!profiles.length) {
     container.classList.add("hidden");
     container.innerHTML = "";
@@ -217,7 +227,7 @@ function renderWelcomeRecents(): void {
         .map(profile => {
           const meta = getConnectionMeta(profile.id);
           return `
-            <button type="button" class="welcome-server-card" data-welcome-connect="${profile.id}">
+            <button type="button" class="welcome-server-card" data-welcome-connect="${escapeHtml(profile.id)}">
               <span class="welcome-server-icon">${icon("server")}</span>
               <span class="welcome-server-info">
                 <strong>${meta.favorite ? "★ " : ""}${escapeHtml(profile.name)}</strong>
@@ -235,10 +245,13 @@ function renderWelcomeRecents(): void {
 export function renderConnections(): void {
   hideConnectionActions();
   hoveredActionsCard = null;
-  renderWelcomeRecents();
+  const profiles = [...state.connections.values()];
+  const metadata = new Map(profiles.map(profile => [profile.id, getConnectionMeta(profile.id)]));
+  const sorted = sortConnections(profiles, metadata);
+  renderWelcomeRecents(sorted.slice(0, 4));
 
   const groupSelect = $<HTMLSelectElement>("#connection-group-filter");
-  const groups = getAllGroups();
+  const groups = [...new Set([...metadata.values()].map(meta => meta.group.trim()).filter(Boolean))].sort(collator.compare);
   const prevFilter = state.connectionGroupFilter;
   groupSelect.innerHTML =
     `<option value="all">${escapeHtml(t("sidebar.allGroups"))}</option><option value="favorites">${escapeHtml(t("sidebar.onlyFavorites"))}</option>` +
@@ -255,8 +268,8 @@ export function renderConnections(): void {
   }
 
   const query = state.connectionFilter.trim().toLowerCase();
-  const filtered = [...state.connections.values()].filter(profile => {
-    const meta = getConnectionMeta(profile.id);
+  const list = sorted.filter(profile => {
+    const meta = metadata.get(profile.id)!;
     if (state.connectionGroupFilter === "favorites" && !meta.favorite) return false;
     if (
       state.connectionGroupFilter.startsWith("group:") &&
@@ -269,25 +282,25 @@ export function renderConnections(): void {
     return searchable.includes(query);
   });
 
-  const list = sortConnections(filtered);
-
-  if (!state.connections.size) {
-    $("#connection-list").innerHTML = `<div class="empty-connections">${t("sidebar.emptyServers")}</div>`;
-    return;
+  const container = $("#connection-list");
+  const visible = new Set(list.map(profile => profile.id));
+  for (const [id, card] of cards) {
+    if (!visible.has(id)) card.node.remove();
+    if (!state.connections.has(id)) cards.delete(id);
   }
-
   if (!list.length) {
-    $("#connection-list").innerHTML = `<div class="empty-connections">${t("sidebar.noMatchServers")}</div>`;
+    container.innerHTML = `<div class="empty-connections">${t(profiles.length ? "sidebar.noMatchServers" : "sidebar.emptyServers")}</div>`;
     return;
   }
+  container.querySelector(".empty-connections")?.remove();
 
-  $("#connection-list").innerHTML = list
-    .map(profile => {
-      const meta = getConnectionMeta(profile.id);
-      const liveStatus = getProfileSessionStatus(profile.id);
-      const badge = liveStatus
-        ? `<span class="connection-live-dot ${liveStatus}" title="${escapeHtml(t("sidebar.liveSession"))}"></span>`
-        : "";
+  let cursor = container.firstElementChild;
+  for (const profile of list) {
+    const meta = metadata.get(profile.id)!;
+    const key = JSON.stringify([getLanguage(), profile.name, profile.host, profile.port, profile.username,
+      profile.auth, meta.favorite, meta.group, meta.tags]);
+    let card = cards.get(profile.id);
+    if (!card || card.key !== key) {
       const authTag = profile.auth === "private_key" ? "KEY" : profile.auth === "keyboard_interactive" ? "KBI" : "PWD";
       const tagsHtml = [
         meta.group ? `<span class="conn-group-badge">${escapeHtml(meta.group)}</span>` : "",
@@ -296,10 +309,11 @@ export function renderConnections(): void {
         .filter(Boolean)
         .join("");
 
-      return `
-        <article class="connection-card ${liveStatus ? "has-session" : ""}" data-profile="${profile.id}">
+      const template = document.createElement("template");
+      template.innerHTML = `
+        <article class="connection-card" data-profile="${escapeHtml(profile.id)}">
           <button type="button" class="connection-open" title="${escapeHtml(t("sidebar.connectHost", { host: profile.host }))}">
-            <span class="server-icon">${icon("server")}${badge}</span>
+            <span class="server-icon">${icon("server")}</span>
             <span class="connection-copy">
               <span class="connection-title-row">
                 <span class="connection-title-main">
@@ -313,26 +327,35 @@ export function renderConnections(): void {
             </span>
           </button>
           <div class="connection-card-actions">
-            <button type="button" class="icon-button fav-connection ${meta.favorite ? "is-fav" : ""}" title="${escapeHtml(t(meta.favorite ? "sidebar.unfavorite" : "sidebar.favorite"))}" data-fav="${profile.id}">${icon("star")}</button>
-            <button type="button" class="icon-button edit-connection" title="${escapeHtml(t("sidebar.editConn"))}" data-edit="${profile.id}">${icon("edit")}</button>
-            <button type="button" class="icon-button dup-connection" title="${escapeHtml(t("sidebar.dupConn"))}" data-dup="${profile.id}">${icon("copy")}</button>
-            <button type="button" class="icon-button delete-connection" title="${escapeHtml(t("sidebar.delConn"))}" data-delete="${profile.id}">${icon("trash")}</button>
+            <button type="button" class="icon-button fav-connection ${meta.favorite ? "is-fav" : ""}" title="${escapeHtml(t(meta.favorite ? "sidebar.unfavorite" : "sidebar.favorite"))}" data-fav="${escapeHtml(profile.id)}">${icon("star")}</button>
+            <button type="button" class="icon-button edit-connection" title="${escapeHtml(t("sidebar.editConn"))}" data-edit="${escapeHtml(profile.id)}">${icon("edit")}</button>
+            <button type="button" class="icon-button dup-connection" title="${escapeHtml(t("sidebar.dupConn"))}" data-dup="${escapeHtml(profile.id)}">${icon("copy")}</button>
+            <button type="button" class="icon-button delete-connection" title="${escapeHtml(t("sidebar.delConn"))}" data-delete="${escapeHtml(profile.id)}">${icon("trash")}</button>
           </div>
         </article>
       `;
-    })
-    .join("");
+      const node = template.content.firstElementChild as HTMLElement;
+      if (card?.node === cursor) cursor = cursor.nextElementSibling;
+      card?.node.remove();
+      card = { node, key };
+      cards.set(profile.id, card);
+    }
+    if (card.node === cursor) cursor = cursor.nextElementSibling;
+    else container.insertBefore(card.node, cursor);
+  }
+  syncConnectionStatuses();
 }
 
 async function startConnection(profile: Connection): Promise<void> {
   if (state.connecting) return;
   state.connecting = true;
-  const card = document.querySelector<HTMLElement>(`[data-profile="${profile.id}"]`);
+  const card = cards.get(profile.id)?.node;
   card?.classList.add("connecting-card");
 
   try {
+    await loadTerminalRuntime();
     const id = await connectSsh(profile);
-    createSession(id, profile);
+    await createSession(id, profile);
     notify(t("sidebar.quickConnected"));
   } catch (error) {
     if (getErrorCode(error) !== "connection_cancelled") notify(friendlyError(error), true);
@@ -560,6 +583,11 @@ export function initConnections(): void {
     renderConnections();
   });
 
+  $("#connection-search").addEventListener("keydown", event => {
+    if (event.isComposing || event.key !== "ArrowDown") return;
+    event.preventDefault();
+    document.querySelector<HTMLButtonElement>("#connection-list .connection-open")?.focus();
+  });
   $<HTMLSelectElement>("#connection-group-filter").addEventListener("change", event => {
     state.connectionGroupFilter = (event.target as HTMLSelectElement).value;
     renderConnections();

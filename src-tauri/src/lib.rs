@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use domain::{
     AppError, ConflictPolicy, ConnectionBundle, ConnectionDraft, DockerComposeProject,
-    DockerContainer, DockerImage, ExportedConnection, FileDiffEntry, ForwardRuleDraft,
-    ForwardRuleInfo, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
+    DockerContainer, DockerImage, ExportedConnection, FileDiffEntry, FileLockReport,
+    ForwardRuleDraft, ForwardRuleInfo, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
     RemoteEntry, SystemMetrics, SystemdUnit, TransferConflict, TransferDirection, TransferTask,
     WorkbenchState,
 };
@@ -709,9 +709,10 @@ fn load_workbench_state(state: State<'_, AppState>) -> Result<WorkbenchState, Ap
 }
 
 #[tauri::command]
-fn save_workbench_state(
+fn save_workbench_state<R: tauri::Runtime>(
     workbench_state: WorkbenchState,
     state: State<'_, AppState>,
+    app: AppHandle<R>,
 ) -> Result<(), AppError> {
     let previous = state.workbench.load()?;
     let revoked: Vec<_> = previous
@@ -724,7 +725,14 @@ fn save_workbench_state(
         })
         .map(|(id, _)| id)
         .collect();
+    let remember = workbench_state.settings.remember_window;
     state.workbench.save(workbench_state)?;
+    if remember != previous.settings.remember_window {
+        if let Some(window) = app.get_webview_window("main") {
+            app.state::<WindowStateManager>()
+                .set_enabled(&window.as_ref().window(), remember);
+        }
+    }
     for id in revoked {
         state.revoke_agent(id);
     }
@@ -886,7 +894,7 @@ mod connection_bundle_tests {
 
         let mut imported_workbench = WorkbenchState::default();
         let imported =
-            unpack_connections(bundle, &[gateway.clone()], &mut imported_workbench).unwrap();
+            unpack_connections(bundle, std::slice::from_ref(&gateway), &mut imported_workbench).unwrap();
         assert_eq!(
             imported_workbench.connection_meta[&imported[1].id]
                 .jump_profile_ids
@@ -1231,6 +1239,7 @@ async fn relaunch_as_standard(app: AppHandle, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 fn hide_to_tray(app: AppHandle) {
+    persist_window_state(&app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -1384,18 +1393,22 @@ struct ClassifiedLocalPaths {
 }
 
 #[tauri::command]
-fn classify_local_paths(paths: Vec<String>) -> ClassifiedLocalPaths {
-    let mut files = Vec::new();
-    let mut dirs = Vec::new();
-    for path in paths {
-        let candidate = std::path::Path::new(&path);
-        if candidate.is_dir() {
-            dirs.push(path);
-        } else if candidate.is_file() {
-            files.push(path);
+async fn classify_local_paths(paths: Vec<String>) -> Result<ClassifiedLocalPaths, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for path in paths {
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() {
+                files.push(path);
+            }
         }
-    }
-    ClassifiedLocalPaths { files, dirs }
+        ClassifiedLocalPaths { files, dirs }
+    })
+    .await
+    .map_err(|err| AppError::Io(err.to_string()))
 }
 
 #[tauri::command]
@@ -1611,13 +1624,15 @@ fn clear_finished_transfers(state: State<'_, AppState>) -> Vec<TransferTask> {
 }
 
 #[tauri::command]
-fn local_quick_paths() -> Vec<(String, String)> {
-    ops::local_quick_paths()
+async fn local_quick_paths() -> Result<Vec<(String, String)>, AppError> {
+    tokio::task::spawn_blocking(ops::local_quick_paths)
+        .await
+        .map_err(|err| AppError::Io(err.to_string()))
 }
 
 #[tauri::command]
-fn list_local_directory(path: String) -> Result<(String, Vec<LocalEntry>), AppError> {
-    ops::list_local_directory(&path)
+async fn list_local_directory(path: String) -> Result<(String, Vec<LocalEntry>), AppError> {
+    ops::list_local_directory(path).await
 }
 
 #[tauri::command]
@@ -1936,6 +1951,33 @@ async fn list_listening_ports(
 }
 
 #[tauri::command]
+async fn detect_file_locks(
+    session_id: Option<String>,
+    path: String,
+    distro: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<FileLockReport, AppError> {
+    ops::detect_file_locks(
+        &state.sessions,
+        &state.local_pty,
+        session_id.as_deref(),
+        distro.as_deref(),
+        path,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn kill_local_process(pid: u32, force: bool) -> Result<(), AppError> {
+    local_pty::kill_windows_process(pid, force).await
+}
+
+#[tauri::command]
+fn reveal_local_path(path: String) -> Result<(), AppError> {
+    local_pty::reveal_local_path(&path)
+}
+
+#[tauri::command]
 async fn system_metrics(
     session_id: String,
     distro: Option<String>,
@@ -1961,10 +2003,7 @@ pub fn run() {
     let workbench = WorkbenchStore::open(data_dir.clone()).expect("无法初始化工作台配置数据库");
     let window_state = WindowStateManager::open(data_dir.clone());
     let host_keys = HostKeyStore::open(data_dir).expect("无法初始化主机密钥数据库");
-    let initial_language = workbench
-        .load()
-        .map(|wb| wb.settings.language)
-        .unwrap_or_else(|_| "zh-CN".into());
+    let settings = workbench.load().unwrap_or_default().settings;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -1975,18 +2014,25 @@ pub fn run() {
             hide_frameless_window_border(app);
             if let Some(window) = app.get_webview_window("main") {
                 let window = window.as_ref().window();
-                window_state.restore(&window);
+                if settings.remember_window {
+                    window_state.restore(&window);
+                }
                 let _ = window.show();
-                window_state.schedule_save(&window);
+                window_state.set_enabled(&window, settings.remember_window);
             }
             single_instance::register_wake_handler(app.handle());
-            setup_system_tray(app, &initial_language)?;
+            setup_system_tray(app, &settings.language)?;
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 let manager = window.app_handle().state::<WindowStateManager>();
-                if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                if matches!(
+                    event,
+                    WindowEvent::Moved(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                ) {
                     manager.schedule_save(window);
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -2102,6 +2148,9 @@ pub fn run() {
             control_docker_compose,
             read_docker_compose_logs,
             list_listening_ports,
+            detect_file_locks,
+            kill_local_process,
+            reveal_local_path,
             system_metrics,
         ])
         .run(tauri::generate_context!())

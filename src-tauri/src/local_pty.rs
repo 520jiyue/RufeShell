@@ -17,7 +17,8 @@ pub struct ElevationStatus {
 
 use crate::{
     domain::{
-        AppError, ListeningPort, LocalShellKind, ProcessDetail, SessionStatus, SystemMetrics,
+        AppError, FileLockReport, ListeningPort, LocalShellKind, ProcessDetail,
+        SessionStatus, SystemMetrics,
     },
     sessions::{linux_metrics_command, parse_linux_metrics_output, SessionEvent},
 };
@@ -209,6 +210,61 @@ pub async fn list_windows_listening_ports() -> Result<Vec<ListeningPort>, AppErr
     platform::list_windows_listening_ports().await
 }
 
+pub async fn detect_windows_file_locks(path: String) -> Result<FileLockReport, AppError> {
+    platform::detect_windows_file_locks(path).await
+}
+
+pub fn reveal_local_path(path: &str) -> Result<(), AppError> {
+    let trimmed = path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("路径不能为空".into()));
+    }
+    let target = std::path::Path::new(trimmed);
+    if !target.exists() {
+        return Err(AppError::Validation(format!("路径不存在：{trimmed}")));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", trimmed));
+        } else {
+            cmd.arg(trimmed);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| AppError::Io(format!("打开资源管理器失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if target.is_file() {
+            cmd.arg("-R").arg(trimmed);
+        } else {
+            cmd.arg(trimmed);
+        }
+        cmd.spawn()
+            .map_err(|e| AppError::Io(format!("打开 Finder 失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let open_dir = if target.is_file() {
+            target.parent().unwrap_or(target)
+        } else {
+            target
+        };
+        std::process::Command::new("xdg-open")
+            .arg(open_dir)
+            .spawn()
+            .map_err(|e| AppError::Io(format!("打开文件管理器失败：{e}")))?;
+        Ok(())
+    }
+}
+
 pub fn is_process_elevated() -> bool {
     platform::is_process_elevated()
 }
@@ -232,6 +288,7 @@ pub fn maybe_run_elevated_pty_bridge() -> Option<i32> {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use crate::domain::FileLockHolder;
     use std::{
         ffi::c_void,
         fs::File,
@@ -252,7 +309,7 @@ mod platform {
     use windows_sys::Win32::{
         Foundation::{
             CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_CANCELLED,
-            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_OWNER, ERROR_PIPE_CONNECTED,
+            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_OWNER, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED,
             ERROR_PRIVILEGE_NOT_HELD, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
         },
         Security::{
@@ -277,6 +334,11 @@ mod platform {
                 CreateNamedPipeW, CreatePipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
                 GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+            },
+            RestartManager::{
+                RmConsole, RmCritical, RmEndSession, RmExplorer, RmGetList, RmMainWindow,
+                RmOtherWindow, RmRegisterResources, RmService, RmStartSession, CCH_RM_SESSION_KEY,
+                RM_PROCESS_INFO,
             },
             Threading::{
                 CreateProcessW, CreateProcessWithTokenW, DeleteProcThreadAttributeList,
@@ -1752,6 +1814,304 @@ mod platform {
         Ok(parse_windows_netstat(&netstat_text, &pid_names))
     }
 
+    const MAX_LOCK_SCAN_FILES: usize = 500;
+    const MAX_MATCHED_PATHS_PER_PID: usize = 20;
+
+    struct RmSessionGuard(u32);
+
+    impl Drop for RmSessionGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RmEndSession(self.0);
+            }
+        }
+    }
+
+    fn utf16_array_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len]).trim().to_owned()
+    }
+
+    fn rm_app_type_label(app_type: i32) -> (&'static str, bool) {
+        if app_type == RmMainWindow {
+            ("main_window", false)
+        } else if app_type == RmOtherWindow {
+            ("other_window", false)
+        } else if app_type == RmService {
+            ("service", false)
+        } else if app_type == RmExplorer {
+            ("explorer", true)
+        } else if app_type == RmConsole {
+            ("console", false)
+        } else if app_type == RmCritical {
+            ("critical", true)
+        } else {
+            ("unknown", false)
+        }
+    }
+
+    fn query_rm_processes(paths: &[PathBuf]) -> Result<Vec<RM_PROCESS_INFO>, u32> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut session_handle: u32 = 0;
+        let mut session_key = [0u16; (CCH_RM_SESSION_KEY as usize) + 1];
+        let start_err = unsafe { RmStartSession(&mut session_handle, 0, session_key.as_mut_ptr()) };
+        if start_err != 0 {
+            return Err(start_err);
+        }
+        let _guard = RmSessionGuard(session_handle);
+
+        let wide_paths: Vec<Vec<u16>> = paths.iter().map(to_wide).collect();
+        let ptrs: Vec<*const u16> = wide_paths.iter().map(|w| w.as_ptr()).collect();
+
+        for chunk in ptrs.chunks(100) {
+            let reg_err = unsafe {
+                RmRegisterResources(
+                    session_handle,
+                    chunk.len() as u32,
+                    chunk.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if reg_err != 0 {
+                return Err(reg_err);
+            }
+        }
+
+        let mut needed: u32 = 0;
+        let mut reboot_reasons: u32 = 0;
+        for _ in 0..3 {
+            let mut count: u32 = 0;
+            let probe = unsafe {
+                RmGetList(
+                    session_handle,
+                    &mut needed,
+                    &mut count,
+                    std::ptr::null_mut(),
+                    &mut reboot_reasons,
+                )
+            };
+            if probe == 0 {
+                return Ok(Vec::new());
+            }
+            if probe != ERROR_MORE_DATA {
+                return Err(probe);
+            }
+            let alloc = (needed as usize).max(1);
+            let mut apps = vec![RM_PROCESS_INFO::default(); alloc];
+            let mut filled = alloc as u32;
+            let err = unsafe {
+                RmGetList(
+                    session_handle,
+                    &mut needed,
+                    &mut filled,
+                    apps.as_mut_ptr(),
+                    &mut reboot_reasons,
+                )
+            };
+            if err == 0 {
+                apps.truncate(filled as usize);
+                return Ok(apps);
+            }
+            if err != ERROR_MORE_DATA {
+                return Err(err);
+            }
+        }
+        Err(ERROR_MORE_DATA)
+    }
+
+    fn collect_directory_files(root: &Path) -> (Vec<PathBuf>, bool) {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        let mut files = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        let mut incomplete = false;
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                incomplete = true;
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    incomplete = true;
+                    continue;
+                };
+                let Ok(metadata) = entry.metadata() else {
+                    incomplete = true;
+                    continue;
+                };
+                // Junctions can loop back to a parent even when is_symlink() is false.
+                if metadata.is_symlink() || (metadata.is_dir()
+                    && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                {
+                    incomplete = true;
+                    continue;
+                }
+                let path = entry.path();
+                if metadata.is_dir() {
+                    stack.push(path);
+                } else if metadata.is_file() {
+                    if files.len() >= MAX_LOCK_SCAN_FILES {
+                        return (files, true);
+                    }
+                    files.push(path);
+                }
+            }
+        }
+        (files, incomplete)
+    }
+
+    fn attribute_locked_files(
+        slice: &[PathBuf],
+        matched: &mut HashMap<u32, Vec<String>>,
+        budget: &mut usize,
+    ) {
+        if slice.is_empty() || *budget == 0 {
+            return;
+        }
+        // Limit Restart Manager calls even when one PID holds hundreds of files.
+        *budget -= 1;
+        let Ok(holders) = query_rm_processes(slice) else {
+            return;
+        };
+        if holders.iter().all(|info| {
+            matched.get(&info.Process.dwProcessId)
+                .is_some_and(|paths| paths.len() >= MAX_MATCHED_PATHS_PER_PID)
+        }) {
+            return;
+        }
+        if slice.len() == 1 {
+            let file_path = slice[0].to_string_lossy().into_owned();
+            for info in holders {
+                let pid = info.Process.dwProcessId;
+                let list = matched.entry(pid).or_default();
+                if list.len() < MAX_MATCHED_PATHS_PER_PID && !list.contains(&file_path) {
+                    list.push(file_path.clone());
+                }
+            }
+            return;
+        }
+        let mid = slice.len() / 2;
+        attribute_locked_files(&slice[..mid], matched, budget);
+        attribute_locked_files(&slice[mid..], matched, budget);
+    }
+
+    pub async fn detect_windows_file_locks(path: String) -> Result<FileLockReport, AppError> {
+        let trimmed = path.trim().trim_matches('"').to_owned();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("请输入要检测的文件或文件夹路径".into()));
+        }
+        tokio::task::spawn_blocking(move || {
+            let target = std::path::absolute(&trimmed)
+                .map_err(|err| AppError::Validation(err.to_string()))?;
+            if !target.exists() {
+                return Err(AppError::Validation(format!("路径不存在：{trimmed}")));
+            }
+            let is_dir = target.is_dir();
+            let (files, truncated) = if is_dir {
+                collect_directory_files(&target)
+            } else {
+                (vec![target.clone()], false)
+            };
+
+            let raw_holders = if files.is_empty() {
+                Vec::new()
+            } else {
+                match query_rm_processes(&files) {
+                    Ok(list) => list,
+                    Err(code) if code == ERROR_ACCESS_DENIED => {
+                        return Err(AppError::Io("访问受限，请切换到管理员权限后重试检测。".into()));
+                    }
+                    Err(code) => {
+                        return Err(AppError::Io(format!(
+                            "调用 Windows Restart Manager 检测占用失败（错误码 {code}）"
+                        )));
+                    }
+                }
+            };
+
+            let mut matched_by_pid: HashMap<u32, Vec<String>> = HashMap::new();
+            if files.len() > 1 && !raw_holders.is_empty() {
+                let mut budget = 100usize;
+                // The initial query already covered the root of the search tree.
+                let (left, right) = files.split_at(files.len() / 2);
+                attribute_locked_files(left, &mut matched_by_pid, &mut budget);
+                attribute_locked_files(right, &mut matched_by_pid, &mut budget);
+            } else if !raw_holders.is_empty() {
+                let target_str = files[0].to_string_lossy().into_owned();
+                for info in &raw_holders {
+                    matched_by_pid
+                        .entry(info.Process.dwProcessId)
+                        .or_default()
+                        .push(target_str.clone());
+                }
+            }
+
+            let mut dedup: HashMap<u32, FileLockHolder> = HashMap::new();
+            for info in raw_holders {
+                let pid = info.Process.dwProcessId;
+                if dedup.contains_key(&pid) {
+                    continue;
+                }
+                let (app_type, critical) = rm_app_type_label(info.ApplicationType);
+                let service_raw = utf16_array_to_string(&info.strServiceShortName);
+                let service_name = if service_raw.is_empty() {
+                    None
+                } else {
+                    Some(service_raw)
+                };
+                let executable_path = process_image_path(pid)
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let raw_name = utf16_array_to_string(&info.strAppName);
+                let name = if !raw_name.is_empty() {
+                    raw_name
+                } else if let Some(exe) = &executable_path {
+                    std::path::Path::new(exe)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| format!("PID {pid}"))
+                } else {
+                    format!("PID {pid}")
+                };
+                let matched_paths = matched_by_pid.remove(&pid).unwrap_or_default();
+                dedup.insert(
+                    pid,
+                    FileLockHolder {
+                        pid,
+                        name,
+                        app_type: app_type.into(),
+                        service_name,
+                        executable_path,
+                        user: None,
+                        fd: None,
+                        matched_paths,
+                        critical: critical || pid <= 4,
+                    },
+                );
+            }
+
+            let mut holders: Vec<FileLockHolder> = dedup.into_values().collect();
+            holders.sort_by_cached_key(|holder| (holder.name.to_lowercase(), holder.pid));
+
+            Ok(FileLockReport {
+                target_path: target.to_string_lossy().into_owned(),
+                is_dir,
+                scanned_files: files.len(),
+                truncated,
+                source: "restart_manager".into(),
+                holders,
+            })
+        })
+        .await
+        .map_err(|e| AppError::Io(format!("检测任务异常：{e}")))?
+    }
+
     pub fn maybe_run_elevated_pty_bridge() -> Option<i32> {
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -1926,6 +2286,10 @@ mod platform {
         Err(AppError::Validation("仅 Windows 支持本机端口排查".into()))
     }
 
+    pub async fn detect_windows_file_locks(_path: String) -> Result<FileLockReport, AppError> {
+        Err(AppError::Validation("仅 Windows 支持 Restart Manager 本地文件占用检测".into()))
+    }
+
     pub fn maybe_run_elevated_pty_bridge() -> Option<i32> {
         None
     }
@@ -2087,5 +2451,52 @@ Active Connections\r\n\
         assert_eq!(ports[1].process_name, "node.exe");
         assert_eq!(ports[2].protocol, "UDP");
         assert_eq!(ports[2].port, 5353);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn detects_current_process_locking_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("locked-sample.txt");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&file_path)
+            .unwrap();
+        let my_pid = std::process::id();
+
+        let report = detect_windows_file_locks(file_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(report.source, "restart_manager");
+        assert!(!report.is_dir);
+        assert!(
+            report.holders.iter().any(|h| h.pid == my_pid),
+            "expected current pid {my_pid} in holders: {:?}",
+            report.holders
+        );
+
+        std::fs::write(dir.path().join("free.txt"), b"free").unwrap();
+        let dir_report = detect_windows_file_locks(dir.path().to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert!(dir_report.is_dir);
+        assert!(
+            dir_report.holders.iter().any(|h| h.pid == my_pid
+                && h.matched_paths == [file_path.to_string_lossy().as_ref()]),
+            "expected current pid {my_pid} in dir holders: {:?}",
+            dir_report.holders
+        );
+
+        drop(file);
+        let after = detect_windows_file_locks(file_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert!(
+            !after.holders.iter().any(|h| h.pid == my_pid),
+            "expected lock released after drop: {:?}",
+            after.holders
+        );
     }
 }

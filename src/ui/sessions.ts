@@ -1,6 +1,3 @@
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
 import { connectSsh } from "./sshAuth.ts";
 import { api, friendlyError, getErrorCode, onSessionEvent, onSessionWarning } from "../api.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
@@ -19,14 +16,14 @@ import type { Connection, LocalShellKind, Session, SessionMode } from "../types.
 import { $, escapeHtml, notify, setGlobalStatus } from "../utils.ts";
 import { refreshDualPane } from "./dualFiles.ts";
 import { checkBroadcast, pasteClipboard, sendSessionInput, sendTerminalReply } from "./broadcast.ts";
-import { loadDirectory } from "./files.ts";
+import { loadDirectory, refreshDirectoryOnActivate } from "./files.ts";
+import { clearRows } from "./rows.ts";
 import { setPanelVisibility, syncSessionPanels } from "./layout.ts";
-import { startMetrics } from "./metrics.ts";
+import { resetSessionMetrics, startMetrics } from "./metrics.ts";
 import { refreshActiveOpsTab } from "./ops.ts";
 import { adjustTerminalFontSize } from "./settings.ts";
 import {
-  clearTerminal,
-  openTerminalSearch,
+  activateTerminalTools,
   trackTerminalInput,
   trackTerminalOutputForHistory,
 } from "./terminalTools.ts";
@@ -34,9 +31,11 @@ import {
 let onSessionsChange: () => void = () => {};
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 const resizeTimers = new Map<string, number>();
-const queuedWrites = new Map<string, Uint8Array[]>();
+const queuedWrites = new Map<string, { chunks: Uint8Array[]; size: number }>();
+const lastResize = new WeakMap<Session, string>();
 const pendingClosed = new Set<string>();
 let writeFlushRaf = 0;
+let writeDeadline = 0;
 
 function decodeBase64Bytes(base64: string): Uint8Array {
   const binary = atob(base64);
@@ -48,50 +47,60 @@ function decodeBase64Bytes(base64: string): Uint8Array {
   return bytes;
 }
 
-function writeChunkWithHistory(session: Session, bytes: Uint8Array): void {
-  session.terminal.write(bytes);
-  if (bytes.length > 0) {
-    const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
-    trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
+function flushTerminal(session: Session): void {
+  const batch = queuedWrites.get(session.id);
+  if (!batch) return;
+  queuedWrites.delete(session.id);
+  if (!batch.size) return;
+  if (batch.chunks.length === 1) {
+    session.terminal.write(batch.chunks[0]);
+    return;
   }
-  checkBroadcast();
+  const merged = new Uint8Array(batch.size);
+  let offset = 0;
+  for (const chunk of batch.chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  session.terminal.write(merged);
 }
 
 function flushQueuedWrites(): void {
+  cancelAnimationFrame(writeFlushRaf);
+  window.clearTimeout(writeDeadline);
   writeFlushRaf = 0;
-  for (const [sessionId, chunks] of queuedWrites) {
-    queuedWrites.delete(sessionId);
-    const session = state.sessions.get(sessionId);
-    if (!session) continue;
-    if (chunks.length === 1) {
-      writeChunkWithHistory(session, chunks[0]);
-      continue;
-    }
-    let total = 0;
-    for (const chunk of chunks) total += chunk.length;
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-    writeChunkWithHistory(session, merged);
+  for (const id of queuedWrites.keys()) {
+    const session = state.sessions.get(id);
+    if (session) flushTerminal(session);
+    else queuedWrites.delete(id);
   }
 }
 
 function enqueueTerminalWrite(session: Session, bytes: Uint8Array): void {
-  if (!queuedWrites.has(session.id) && bytes.length < 256) {
-    writeChunkWithHistory(session, bytes);
-    return;
+  if (!bytes.length) return;
+  // Update prompt detection immediately, even if painting is deferred.
+  const tail = bytes.length > 512 ? bytes.subarray(bytes.length - 512) : bytes;
+  trackTerminalOutputForHistory(session, utf8Decoder.decode(tail));
+
+  let batch = queuedWrites.get(session.id);
+  if (!batch) {
+    batch = { chunks: [], size: 0 };
+    queuedWrites.set(session.id, batch);
+    // Echo a single key without waiting for the next frame.
+    if (bytes.length < 256) session.terminal.write(bytes);
+    else {
+      batch.chunks.push(bytes);
+      batch.size = bytes.length;
+    }
+  } else {
+    batch.chunks.push(bytes);
+    batch.size += bytes.length;
   }
-  let list = queuedWrites.get(session.id);
-  if (!list) {
-    list = [];
-    queuedWrites.set(session.id, list);
-  }
-  list.push(bytes);
+  if (batch.size >= 128 * 1024 || batch.chunks.length >= 4096) flushTerminal(session);
   if (!writeFlushRaf) {
     writeFlushRaf = requestAnimationFrame(flushQueuedWrites);
+    // WebView2 may suspend animation frames while minimized.
+    writeDeadline = window.setTimeout(flushQueuedWrites, 50);
   }
 }
 
@@ -148,14 +157,21 @@ function updateReconnectUI(session: Session): void {
   }
 }
 
+function sendTerminalSize(session: Session): void {
+  const { id, status, terminal: { cols, rows } } = session;
+  if (status !== "connected" || cols <= 0 || rows <= 0) return;
+  const key = `${id}:${cols}:${rows}`;
+  if (lastResize.get(session) === key) return;
+  lastResize.set(session, key);
+  void api.terminalResize(id, cols, rows).catch(() => {
+    if (lastResize.get(session) === key) lastResize.delete(session);
+  });
+}
+
 function syncTerminalSize(session: Session): void {
   if (state.activeId !== session.id || session.mode !== "terminal") return;
   session.fit.fit();
-  if (session.status !== "connected") return;
-  const { cols, rows } = session.terminal;
-  if (cols > 0 && rows > 0) {
-    void api.terminalResize(session.id, cols, rows).catch(() => undefined);
-  }
+  sendTerminalSize(session);
 }
 
 export function setSessionMode(mode: SessionMode): void {
@@ -163,7 +179,17 @@ export function setSessionMode(mode: SessionMode): void {
   if (!session) return;
   if (!supportsOps(session)) mode = "terminal";
   else if (!supportsSftp(session) && mode === "dual") mode = "terminal";
+  const previousMode = session.mode;
   session.mode = mode;
+  if (mode === "dual") {
+    session.directoryRequest++;
+    $(".file-list", session.fileElement).removeAttribute("aria-busy");
+    if (session.status === "connected") setGlobalStatus(t("common.ready"));
+  } else if (previousMode === "dual" && supportsSftp(session)) {
+    session.filesLoaded = false;
+    $<HTMLInputElement>("#remote-path").value = session.path;
+    void loadDirectory(session.id, session.path);
+  }
   checkBroadcast();
 
   document.querySelectorAll<HTMLButtonElement>("[data-session-mode]").forEach(btn =>
@@ -177,8 +203,9 @@ export function setSessionMode(mode: SessionMode): void {
   syncSessionPanels();
   if (mode === "terminal") {
     requestAnimationFrame(() => {
+      if (getActiveSession() !== session || session.mode !== "terminal") return;
       syncTerminalSize(session);
-      session.terminal.focus();
+      if (!document.querySelector("dialog[open]")) session.terminal.focus();
     });
   } else if (mode === "dual") {
     void refreshDualPane();
@@ -194,7 +221,7 @@ export function renderTabs(): void {
     .map(
       session => `
         <div class="session-tab ${session.id === state.activeId ? "active" : ""}">
-          <button type="button" data-activate="${session.id}">
+          <button type="button" data-activate="${session.id}" title="${escapeHtml(session.profile.name)}" aria-pressed="${session.id === state.activeId}">
             <span class="status-dot ${session.status}"></span>
             ${
               session.isDockerExec
@@ -211,6 +238,7 @@ export function renderTabs(): void {
     )
     .join("");
   tabbar.classList.toggle("hidden", state.sessions.size === 0);
+  tabbar.querySelector(".session-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 export function switchView(view: "terminal" | "files"): void {
@@ -263,6 +291,7 @@ export function activateSession(id: string): void {
   const session = state.sessions.get(id);
   if (!session) return;
 
+  activateTerminalTools(session);
   state.activeId = id;
   $("#welcome").classList.add("hidden");
   $("#session-view").classList.remove("hidden");
@@ -300,7 +329,7 @@ export function activateSession(id: string): void {
   setSessionMode(session.mode);
   if (linuxOps && session.status === "connected") {
     if (hasSftp) {
-      void loadDirectory(session.id, session.path);
+      refreshDirectoryOnActivate(session);
     }
     startMetrics(session);
   }
@@ -326,17 +355,15 @@ function attachTerminalInteractions(session: Session): void {
     void sendSessionInput(session, data).catch(error => notify(friendlyError(error), true));
   });
 
-  terminal.onResize(size => {
+  terminal.onResize(() => {
+    const id = session.id;
     if (session.status !== "connected") return;
-    const prev = resizeTimers.get(session.id);
-    if (prev !== undefined) window.clearTimeout(prev);
+    window.clearTimeout(resizeTimers.get(id));
     const timer = window.setTimeout(() => {
-      resizeTimers.delete(session.id);
-      if (session.status === "connected") {
-        void api.terminalResize(session.id, size.cols, size.rows).catch(() => undefined);
-      }
+      resizeTimers.delete(id);
+      if (session.id === id) sendTerminalSize(session);
     }, 40);
-    resizeTimers.set(session.id, timer);
+    resizeTimers.set(id, timer);
   });
 
   terminal.onSelectionChange(() => {
@@ -412,14 +439,17 @@ function attachTerminalInteractions(session: Session): void {
   });
 }
 
-function buildSessionInstance(
+export const loadTerminalRuntime = () => import("./terminalRuntime.ts");
+
+async function buildSessionInstance(
   id: string,
   profile: Connection,
   kind: "ssh" | "local",
   localShell?: LocalShellKind,
   localElevated = false,
   isDockerExec = false,
-): Session {
+): Promise<Session> {
+  const { Terminal, FitAddon } = await loadTerminalRuntime();
   const settings = state.workbench.settings;
   const terminal = new Terminal({
     cursorBlink: true,
@@ -439,18 +469,13 @@ function buildSessionInstance(
   element.className = "terminal-host";
   $("#terminal-panel").append(element);
   terminal.open(element);
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    terminal.loadAddon(webgl);
-  } catch {
-    // Fallback to default renderer when WebGL context is unavailable
-  }
-
   const fileElement = document.createElement("div");
   fileElement.className = "file-container hidden";
   fileElement.innerHTML = `
-    <div class="file-labels"><span>${escapeHtml(t("common.name"))}</span><span>${escapeHtml(t("common.size"))}</span></div>
+    <div class="file-labels">
+      <label>${icon("search")}<input class="file-filter" type="search" spellcheck="false" placeholder="${escapeHtml(t("files.filter"))}" aria-label="${escapeHtml(t("files.filter"))}" /></label>
+      <span class="file-count" role="status"></span>
+    </div>
     <div class="file-list"><div class="empty-files">${escapeHtml(t("files.preparing"))}</div></div>
   `;
   $("#file-containers").append(fileElement);
@@ -478,10 +503,9 @@ function buildSessionInstance(
     view: "terminal",
     mode: "terminal",
     opsTab: kind === "local" && localShell !== "wsl" ? "ports" : "trends",
-    loadingFiles: false,
     filesLoaded: false,
     directoryRequest: 0,
-    refreshingMetrics: false,
+    refreshingMetrics: null,
     manualClose: false,
     reconnectAttempts: 0,
     reconnectGeneration: 0,
@@ -491,6 +515,14 @@ function buildSessionInstance(
 
   attachTerminalInteractions(session);
   state.sessions.set(id, session);
+  void import("@xterm/addon-webgl").then(({ WebglAddon }) => {
+    if (state.sessions.get(id) !== session) return;
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    terminal.loadAddon(webgl);
+  }).catch(() => {
+    // xterm's built-in renderer remains available without GPU support.
+  });
 
   consumePendingEvents(session);
 
@@ -499,8 +531,9 @@ function buildSessionInstance(
 
 function consumePendingEvents(session: Session): void {
   for (const bytes of state.pendingOutput.get(session.id) ?? []) {
-    writeChunkWithHistory(session, bytes);
+    enqueueTerminalWrite(session, bytes);
   }
+  flushTerminal(session);
   state.pendingOutput.delete(session.id);
   if (pendingClosed.delete(session.id)) {
     session.status = "closed";
@@ -508,14 +541,9 @@ function consumePendingEvents(session: Session): void {
   }
 }
 
-export function createSession(id: string, profile: Connection): void {
-  const session = buildSessionInstance(id, profile, "ssh");
+export async function createSession(id: string, profile: Connection): Promise<void> {
+  await buildSessionInstance(id, profile, "ssh");
   activateSession(id);
-  requestAnimationFrame(() => {
-    syncTerminalSize(session);
-    session.terminal.focus();
-  });
-  window.setTimeout(() => syncTerminalSize(session), 150);
 }
 
 export async function openLocalTerminalSession(
@@ -529,6 +557,7 @@ export async function openLocalTerminalSession(
     wsl: t("session.localWsl"),
   };
   try {
+    await loadTerminalRuntime();
     const id = await api.openLocalTerminal(kind, effectiveElevated);
     const profile: Connection = {
       id: `local-profile-${kind}`,
@@ -539,13 +568,8 @@ export async function openLocalTerminalSession(
       auth: "password",
       private_key_path: null,
     };
-    const session = buildSessionInstance(id, profile, "local", kind, effectiveElevated);
+    await buildSessionInstance(id, profile, "local", kind, effectiveElevated);
     activateSession(id);
-    requestAnimationFrame(() => {
-      syncTerminalSize(session);
-      session.terminal.focus();
-    });
-    window.setTimeout(() => syncTerminalSize(session), 150);
   } catch (error) {
     notify(friendlyError(error), true);
   }
@@ -563,7 +587,7 @@ export async function openDockerExecSession(
       ...parent.profile,
       name: containerName || containerId,
     };
-    const session = buildSessionInstance(
+    const session = await buildSessionInstance(
       id,
       profile,
       parent.kind,
@@ -573,11 +597,6 @@ export async function openDockerExecSession(
     );
     session.wslDistro = distro;
     activateSession(id);
-    requestAnimationFrame(() => {
-      syncTerminalSize(session);
-      session.terminal.focus();
-    });
-    window.setTimeout(() => syncTerminalSize(session), 150);
   } catch (error) {
     notify(friendlyError(error), true);
   }
@@ -673,6 +692,8 @@ async function performReconnect(session: Session): Promise<void> {
       updateSessionBadge("connected");
       updateReconnectUI(session);
       setGlobalStatus(t("common.reconnected"));
+      if (session.mode === "ops") void refreshActiveOpsTab();
+      if (session.mode === "dual") void refreshDualPane();
     }
     void loadDirectory(newId, session.path);
     startMetrics(session);
@@ -764,12 +785,10 @@ export async function disconnectSession(id: string): Promise<void> {
   queuedWrites.delete(id);
   session.terminal.dispose();
   session.element.remove();
+  clearRows($(".file-list", session.fileElement));
   session.fileElement.remove();
   state.sessions.delete(id);
-  state.cpuHistory.delete(id);
-  state.networkHistory.delete(id);
-  state.metricsSeries.delete(id);
-  state.metricsPeaks.delete(id);
+  resetSessionMetrics(session);
 
   if (state.activeId === id) {
     state.activeId = state.sessions.keys().next().value ?? null;
@@ -778,6 +797,7 @@ export async function disconnectSession(id: string): Promise<void> {
     }
   }
   if (!state.sessions.size) {
+    activateTerminalTools(undefined);
     $("#session-view").classList.add("hidden");
     $("#welcome").classList.remove("hidden");
     $("#metrics-content").innerHTML = `<p class="metrics-placeholder">${escapeHtml(t("metrics.placeholder"))}</p>`;
@@ -840,6 +860,12 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
       activateSession(activateBtn.dataset.activate!);
     }
   });
+  $("#tabbar").addEventListener("wheel", event => {
+    const bar = $("#tabbar");
+    if (event.ctrlKey || event.deltaX || !event.deltaY || bar.scrollWidth <= bar.clientWidth) return;
+    event.preventDefault();
+    bar.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 24 : 1);
+  }, { passive: false });
 
   $("#disconnect").addEventListener("click", () => {
     if (state.activeId) void disconnectSession(state.activeId);
@@ -918,6 +944,7 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
     if (session.status === payload.status) return;
     session.status = payload.status;
     if (payload.status === "closed") {
+      flushTerminal(session);
       if (session.metricsTimer !== undefined) {
         window.clearInterval(session.metricsTimer);
         session.metricsTimer = undefined;
@@ -944,6 +971,4 @@ export async function initSessions(notifyConnectionsChanged: () => void): Promis
 
   await onSessionWarning(message => notify(message, true));
 
-  void clearTerminal;
-  void openTerminalSearch;
 }

@@ -326,6 +326,8 @@
 }
 
 .connection-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 58px;
   position: relative;
   display: flex;
   align-items: center;
@@ -610,6 +612,7 @@
 
 .session-tab {
   display: flex;
+  flex: none;
   align-items: center;
   max-width: 220px;
   border-radius: 8px;
@@ -617,7 +620,16 @@
   font-size: var(--font-size-sm);
   border: 1px solid transparent;
   background: var(--bg-card);
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.session-tab [data-activate] > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-tab .tab-close {
+  flex: none;
 }
 
 .session-tab:hover {

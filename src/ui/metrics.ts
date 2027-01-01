@@ -3,6 +3,7 @@ import { formatLocaleClock, onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import {
   getActiveSession,
+  isWslSession,
   persistWorkbenchState,
   state,
   supportsLinuxOps,
@@ -10,7 +11,7 @@ import {
 import type { Session, SystemMetrics } from "../types.ts";
 import { $, escapeHtml, formatBytes, formatUptime, notify } from "../utils.ts";
 import { setPanelVisibility } from "./layout.ts";
-import { refreshTrendsIfVisible } from "./ops.ts";
+import { refreshActiveOpsTab, refreshTrendsIfVisible } from "./ops.ts";
 
 let sparklineUid = 0;
 let onOpenCustomize: () => void = () => {};
@@ -252,6 +253,19 @@ function updateMetricsFooter(): void {
   $("#metrics-foot").textContent = t("metrics.foot", { sec });
 }
 
+export function resetSessionMetrics(session: Session): void {
+  session.refreshingMetrics = null;
+  lastRenderCache.delete(session);
+  session.metricsElement.innerHTML = `<p class="metrics-placeholder">${escapeHtml(t("metrics.placeholderLoading"))}</p>`;
+  state.cpuHistory.delete(session.id);
+  state.networkHistory.delete(session.id);
+  state.metricsSeries.delete(session.id);
+  state.metricsPeaks.delete(session.id);
+  for (const key of state.alertCooldowns.keys()) {
+    if (key.startsWith(session.id + ":")) state.alertCooldowns.delete(key);
+  }
+}
+
 export async function fetchAndRenderMetrics(session: Session): Promise<void> {
   if (
     session.refreshingMetrics ||
@@ -265,12 +279,15 @@ export async function fetchAndRenderMetrics(session: Session): Promise<void> {
     (session.mode === "terminal" && !$("#metrics-panel").classList.contains("hidden")) ||
     (session.mode === "ops" && session.opsTab === "trends");
   if (!metricsVisible) return;
-  session.refreshingMetrics = true;
-  const id = session.id;
+  const request = Symbol();
+  session.refreshingMetrics = request;
+  const { id, wslDistro } = session;
+  const isCurrent = () => session.refreshingMetrics === request && session.wslDistro === wslDistro
+    && state.sessions.get(id) === session && session.status === "connected";
 
   try {
-    const metrics = await api.systemMetrics(id, session.wslDistro);
-    if (state.sessions.get(id) !== session || session.status !== "connected") return;
+    const metrics = await api.systemMetrics(id, wslDistro);
+    if (!isCurrent()) return;
     const history = state.cpuHistory.get(session.id) ?? [];
     if (metrics.cpu_percent !== null) history.push(metrics.cpu_percent);
     const trimmedCpu = history.slice(-40);
@@ -330,7 +347,7 @@ export async function fetchAndRenderMetrics(session: Session): Promise<void> {
     evaluateAlertRules(session, metrics);
     refreshTrendsIfVisible(session.id);
   } catch (error) {
-    if (state.sessions.get(id) !== session || session.status !== "connected") return;
+    if (!isCurrent()) return;
     const message = friendlyError(error);
     if (session.metricsElement.querySelector(".metric-card")) {
       const existing = session.metricsElement.querySelector(".metrics-refresh-error");
@@ -348,7 +365,7 @@ export async function fetchAndRenderMetrics(session: Session): Promise<void> {
         ?.addEventListener("click", () => void fetchAndRenderMetrics(session));
     }
   } finally {
-    session.refreshingMetrics = false;
+    if (session.refreshingMetrics === request) session.refreshingMetrics = null;
   }
 }
 
@@ -430,6 +447,18 @@ export function restartAllMetricsTimers(): void {
 export function initMetricsPanel(): void {
   const panel = $("#metrics-panel");
   const toggleBtn = $<HTMLButtonElement>("#toggle-metrics");
+
+  $("#ops-wsl-distro").addEventListener("change", () => {
+    const session = getActiveSession();
+    if (!session || !isWslSession(session)) return;
+    const next = $<HTMLSelectElement>("#ops-wsl-distro").value || undefined;
+    if (next === session.wslDistro) return;
+    session.wslDistro = next;
+    $("#session-address").textContent = next ? `WSL · ${next}` : t("session.localWslAddress");
+    resetSessionMetrics(session);
+    void refreshActiveOpsTab();
+    void fetchAndRenderMetrics(session);
+  });
 
   updateMetricsFooter();
   onLanguageChange(() => {

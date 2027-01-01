@@ -954,27 +954,58 @@
   min-height: 0;
 }
 
-.file-labels,
 .file-row {
   display: grid;
-  grid-template-columns: 1fr 68px;
+  grid-template-columns: minmax(0, 1fr) 68px;
   align-items: center;
   gap: 8px;
   padding: 0 12px;
 }
 
 .file-labels {
-  height: 30px;
-  font-size: var(--font-size-2xs);
-  font-weight: 600;
-  letter-spacing: 0.6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 36px;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
 }
 
-.file-labels span:last-child {
-  text-align: right;
+.file-labels label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.file-labels svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.file-labels .file-filter {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  padding: 5px 0;
+  color: var(--text-primary);
+  background: transparent;
+  border: none;
+}
+
+.file-labels:focus-within {
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
+}
+
+.file-list[aria-busy="true"] {
+  cursor: progress;
 }
 
 .file-list {
@@ -984,7 +1015,7 @@
 }
 
 .file-row {
-  min-height: 38px;
+  height: 38px;
   padding: 0 6px;
   border-radius: 7px;
   font-size: var(--font-size-sm);
@@ -1053,6 +1084,9 @@
 }
 
 .file-size {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-muted);
   font-size: var(--font-size-xs);
   font-family: var(--font-mono);
@@ -1066,9 +1100,8 @@
     gap: 4px;
   }
 
-  .file-labels,
   .file-row {
-    grid-template-columns: 1fr 52px;
+    grid-template-columns: minmax(0, 1fr) 56px;
     gap: 4px;
     padding: 0 6px;
   }
@@ -1434,8 +1467,9 @@
 }
 
 .dual-row {
+  height: 38px;
   display: grid;
-  grid-template-columns: 1fr 76px 32px;
+  grid-template-columns: minmax(0, 1fr) 76px 32px;
   align-items: center;
   gap: 8px;
   padding: 3px 6px;
@@ -1490,8 +1524,9 @@
 }
 
 .dual-diff-row {
+  height: 46px;
   display: grid;
-  grid-template-columns: 1fr 164px 1fr;
+  grid-template-columns: minmax(0, 1fr) 176px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
@@ -1832,12 +1867,207 @@
   background: var(--bg-card-hover);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [aria-busy="true"] .ops-filterbar button[id$="-refresh"] svg {
+    animation: ops-refresh 0.9s linear 0.15s infinite;
+  }
+}
+
+@keyframes ops-refresh {
+  to { transform: rotate(1turn); }
+}
+
 .proc-cols {
-  grid-template-columns: 64px 92px 62px 78px 54px 1fr 122px;
+  grid-template-columns: 64px minmax(56px, 92px) 62px 78px 54px minmax(64px, 1fr) 128px;
+}
+
+.ops-table-row.proc-cols {
+  height: 44px;
+  white-space: nowrap;
+}
+
+.proc-cols .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ports-cols {
   grid-template-columns: 68px 86px minmax(120px, 0.9fr) 82px minmax(150px, 1.3fr) 118px;
+}
+
+.locks-cols {
+  grid-template-columns: 74px minmax(160px, 1.15fr) 104px minmax(180px, 1.45fr) 216px;
+}
+
+.locks-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+.locks-banner.is-warn {
+  border-color: var(--warn-border, #f59e0b55);
+  color: var(--warn, #f59e0b);
+}
+
+.lock-proc-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lock-proc-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lock-proc-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lock-meta {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lock-critical-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lock-paths-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lock-paths-cell span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#ops-locks-panel {
+  position: relative;
+}
+
+#ops-locks-panel.drag-active {
+  border-radius: 10px;
+}
+
+.locks-dialog-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 16px 20px 20px;
+}
+
+.locks-quick-dialog .locks-cols {
+  grid-template-columns: 64px minmax(130px, 1.1fr) 88px minmax(140px, 1.25fr) 226px;
+}
+
+.locks-cols .ops-row-actions button {
+  white-space: nowrap;
+}
+
+.locks-quick-dialog .ops-table-list {
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+}
+
+.locks-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 200px;
+  margin: 14px;
+  padding: 24px;
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.locks-dropzone svg {
+  width: 28px;
+  height: 28px;
+  color: var(--accent-bright);
+  opacity: 0.85;
+}
+
+.locks-dropzone strong {
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+}
+
+.locks-dropzone span {
+  max-width: 440px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.locks-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  border: 2px dashed var(--accent-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--accent-soft) 8%);
+  color: var(--text-primary);
+  pointer-events: none;
+  text-align: center;
+}
+
+.locks-drop-overlay svg {
+  width: 30px;
+  height: 30px;
+  color: var(--accent-bright);
+}
+
+.locks-drop-overlay strong {
+  font-size: var(--font-size-md);
+}
+
+.locks-drop-overlay span {
+  max-width: 420px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .svc-cols {
@@ -1899,6 +2129,10 @@
 .docker-cols .ops-row-actions,
 .docker-compose-cols .ops-row-actions {
   flex-wrap: wrap;
+}
+
+.ops-summary-pill:empty {
+  display: none;
 }
 
 .ops-summary-pill {

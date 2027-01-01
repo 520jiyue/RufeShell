@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::UNIX_EPOCH,
 };
 
@@ -9,7 +9,8 @@ use serde::Deserialize;
 use crate::{
     domain::{
         AppError, DiffStatus, DockerComposeProject, DockerContainer, DockerImage, FileDiffEntry,
-        ListeningPort, LocalEntry, LocalShellKind, ProcessDetail, SystemdUnit,
+        FileLockHolder, FileLockReport, ListeningPort, LocalEntry, LocalShellKind, ProcessDetail,
+        RemoteEntry, SystemdUnit,
     },
     local_pty::LocalPtyManager,
     sessions::SessionManager,
@@ -49,9 +50,11 @@ pub fn local_quick_paths() -> Vec<(String, String)> {
     }
     #[cfg(windows)]
     {
+        // Probing every root with exists() can block on disconnected network drives.
+        let drives = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
         for letter in b'C'..=b'Z' {
-            let root = format!("{}:\\", letter as char);
-            if Path::new(&root).exists() {
+            if drives & (1 << (letter - b'A')) != 0 {
+                let root = format!("{}:\\", letter as char);
                 items.push((format!("{} 盘", letter as char), root));
             }
         }
@@ -59,7 +62,13 @@ pub fn local_quick_paths() -> Vec<(String, String)> {
     items
 }
 
-pub fn list_local_directory(path: &str) -> Result<(String, Vec<LocalEntry>), AppError> {
+pub async fn list_local_directory(path: String) -> Result<(String, Vec<LocalEntry>), AppError> {
+    tokio::task::spawn_blocking(move || read_local_entries(&path))
+        .await
+        .map_err(|err| AppError::Io(err.to_string()))?
+}
+
+fn read_local_entries(path: &str) -> Result<(String, Vec<LocalEntry>), AppError> {
     let resolved = if path.trim().is_empty() {
         std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
@@ -91,11 +100,7 @@ pub fn list_local_directory(path: &str) -> Result<(String, Vec<LocalEntry>), App
         });
     }
 
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
 
     Ok((resolved.to_string_lossy().into_owned(), entries))
 }
@@ -106,79 +111,66 @@ pub async fn compare_local_remote(
     local_dir: &str,
     remote_dir: &str,
 ) -> Result<Vec<FileDiffEntry>, AppError> {
-    let (_, local_entries) = list_local_directory(local_dir)?;
-    let remote_entries = sessions.list_directory(session_id, remote_dir).await?;
+    let ((_, local_entries), remote_entries) = tokio::try_join!(
+        list_local_directory(local_dir.to_owned()),
+        sessions.list_directory(session_id, remote_dir),
+    )?;
+    tokio::task::spawn_blocking(move || compare_entries(local_entries, remote_entries))
+        .await
+        .map_err(|err| AppError::Io(err.to_string()))
+}
 
-    let mut local_map: HashMap<String, LocalEntry> = HashMap::new();
-    for item in local_entries {
-        local_map.insert(item.name.clone(), item);
+fn compare_entries(
+    local_entries: Vec<LocalEntry>,
+    remote_entries: Vec<RemoteEntry>,
+) -> Vec<FileDiffEntry> {
+    let mut pairs = HashMap::with_capacity(local_entries.len().max(remote_entries.len()));
+    for mut item in local_entries {
+        pairs.insert(std::mem::take(&mut item.name), (Some(item), None));
     }
 
-    let mut remote_map = HashMap::new();
-    for item in remote_entries {
+    for mut item in remote_entries {
         if item.name == "." || item.name == ".." {
             continue;
         }
-        remote_map.insert(item.name.clone(), item);
+        let name = std::mem::take(&mut item.name);
+        pairs.entry(name).or_default().1 = Some(item);
     }
 
-    let mut names = local_map
-        .keys()
-        .chain(remote_map.keys())
-        .cloned()
-        .collect::<Vec<_>>();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-
-    let mut diffs = Vec::with_capacity(names.len());
-    for name in names {
-        let local = local_map.remove(&name);
-        let remote = remote_map.remove(&name);
+    let mut diffs = Vec::with_capacity(pairs.len());
+    for (name, (local, remote)) in pairs {
         let is_dir = local.as_ref().is_some_and(|l| l.is_dir)
             || remote.as_ref().is_some_and(|r| r.is_dir);
 
         let status = match (&local, &remote) {
             (Some(_), None) => DiffStatus::OnlyLocal,
             (None, Some(_)) => DiffStatus::OnlyRemote,
-            (Some(l), Some(r)) => {
-                if (l.is_dir && r.is_dir) || (!l.is_dir && !r.is_dir && l.size == r.size) {
-                    DiffStatus::Same
-                } else if l.is_dir != r.is_dir {
-                    DiffStatus::SizeDiff
-                } else if let (Some(lm), Some(rm)) = (l.modified_at, r.modified_at) {
-                    if lm > rm + 2 {
-                        DiffStatus::NewerLocal
-                    } else if rm > lm + 2 {
-                        DiffStatus::NewerRemote
-                    } else {
-                        DiffStatus::SizeDiff
-                    }
-                } else {
-                    DiffStatus::SizeDiff
-                }
-            }
+            (Some(l), Some(r)) if l.is_dir != r.is_dir => DiffStatus::SizeDiff,
+            (Some(_), Some(_)) if is_dir => DiffStatus::Same,
+            (Some(l), Some(r)) => match (l.modified_at, r.modified_at) {
+                (Some(lm), Some(rm)) if lm.saturating_sub(rm) > 2 => DiffStatus::NewerLocal,
+                (Some(lm), Some(rm)) if rm.saturating_sub(lm) > 2 => DiffStatus::NewerRemote,
+                _ if l.size != r.size => DiffStatus::SizeDiff,
+                _ => DiffStatus::Same,
+            },
             (None, None) => continue,
         };
 
         diffs.push(FileDiffEntry {
             name,
             is_dir,
-            local_path: local.as_ref().map(|l| l.path.clone()),
-            remote_path: remote.as_ref().map(|r| r.path.clone()),
             local_size: local.as_ref().map(|l| l.size),
             remote_size: remote.as_ref().map(|r| r.size),
-            local_modified_at: local.and_then(|l| l.modified_at),
-            remote_modified_at: remote.and_then(|r| r.modified_at),
+            local_modified_at: local.as_ref().and_then(|l| l.modified_at),
+            remote_modified_at: remote.as_ref().and_then(|r| r.modified_at),
+            local_path: local.map(|l| l.path),
+            remote_path: remote.map(|r| r.path),
             status,
         });
     }
 
-    diffs.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Ok(diffs)
+    diffs.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
+    diffs
 }
 
 pub async fn list_processes_detailed(
@@ -733,9 +725,282 @@ pub async fn list_listening_ports(
     Ok(parse_linux_listening_ports(&raw))
 }
 
+fn posix_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn is_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || path.starts_with("\\\\")
+}
+
+fn parse_lsof_file_locks(raw: &str) -> Vec<FileLockHolder> {
+    let mut by_pid: HashMap<u32, FileLockHolder> = HashMap::new();
+    let mut current_pid: Option<u32> = None;
+
+    for line in raw.lines() {
+        let Some(first) = line.chars().next() else {
+            continue;
+        };
+        let rest = &line[first.len_utf8()..];
+        match first {
+            'p' => {
+                if let Ok(pid) = rest.trim().parse::<u32>() {
+                    current_pid = Some(pid);
+                    by_pid.entry(pid).or_insert_with(|| FileLockHolder {
+                        pid,
+                        name: format!("PID {pid}"),
+                        app_type: "linux".into(),
+                        service_name: None,
+                        executable_path: None,
+                        user: None,
+                        fd: None,
+                        matched_paths: Vec::new(),
+                        critical: pid <= 1,
+                    });
+                } else {
+                    current_pid = None;
+                }
+            }
+            'c' => {
+                let cmd = rest.trim();
+                if let Some(pid) = current_pid {
+                    if let Some(holder) = by_pid.get_mut(&pid) {
+                        if !cmd.is_empty() {
+                            holder.name = cmd.to_owned();
+                        }
+                    }
+                }
+            }
+            'L' | 'u' => {
+                let value = rest.trim();
+                if !value.is_empty() {
+                    if let Some(pid) = current_pid {
+                        if let Some(holder) = by_pid.get_mut(&pid) {
+                            if holder.user.is_none() || first == 'L' {
+                                holder.user = Some(value.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            'f' => {
+                let fd = rest.trim();
+                if !fd.is_empty() {
+                    if let Some(pid) = current_pid {
+                        if let Some(holder) = by_pid.get_mut(&pid) {
+                            if holder.fd.is_none() {
+                                holder.fd = Some(fd.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            'n' => {
+                let path = rest.trim();
+                if !path.is_empty() {
+                    if let Some(pid) = current_pid {
+                        if let Some(holder) = by_pid.get_mut(&pid) {
+                            if holder.matched_paths.len() < 20
+                                && !holder.matched_paths.iter().any(|p| p == path)
+                            {
+                                holder.matched_paths.push(path.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut holders: Vec<FileLockHolder> = by_pid.into_values().collect();
+    holders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.pid.cmp(&b.pid)));
+    holders
+}
+
+fn parse_fuser_file_locks(target_path: &str, raw: &str) -> Vec<FileLockHolder> {
+    let mut holders = Vec::new();
+    let mut seen = HashSet::new();
+    for line in raw.lines() {
+        // The first row may include the entire path (including spaces) before the user.
+        let trimmed = line.trim_start();
+        let trimmed = trimmed
+            .strip_prefix(target_path)
+            .and_then(|s| s.strip_prefix(':'))
+            .unwrap_or(trimmed);
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        let [user, pid_str, access, command @ ..] = cols.as_slice() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if !seen.insert(pid) {
+            continue;
+        }
+        let name = if !command.is_empty() {
+            command.join(" ")
+        } else {
+            format!("PID {pid}")
+        };
+        holders.push(FileLockHolder {
+            pid,
+            name,
+            app_type: "linux".into(),
+            service_name: None,
+            executable_path: None,
+            user: Some((*user).to_owned()),
+            fd: Some((*access).to_owned()),
+            matched_paths: vec![target_path.to_owned()],
+            critical: pid <= 1,
+        });
+    }
+    holders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.pid.cmp(&b.pid)));
+    holders
+}
+
+pub async fn detect_file_locks(
+    sessions: &SessionManager,
+    local_pty: &LocalPtyManager,
+    session_id: Option<&str>,
+    distro: Option<&str>,
+    target_path: String,
+) -> Result<FileLockReport, AppError> {
+    let trimmed = target_path.trim().trim_matches('"').to_owned();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("请输入要检测的文件或文件夹路径".into()));
+    }
+
+    let Some(session_id) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return crate::local_pty::detect_windows_file_locks(trimmed).await;
+    };
+
+    let kind = local_pty.session_kind(session_id);
+    if matches!(kind, Some(LocalShellKind::PowerShell | LocalShellKind::Cmd))
+        || (kind == Some(LocalShellKind::Wsl) && is_windows_path(&trimmed))
+    {
+        return crate::local_pty::detect_windows_file_locks(trimmed).await;
+    }
+
+    // psmisc fuser rejects "--". Prefix relative options so a filename cannot be a flag.
+    let target = if trimmed.starts_with('-') {
+        format!("./{trimmed}")
+    } else {
+        trimmed.clone()
+    };
+    let q = posix_shell_quote(&target);
+    let script = format!(
+        "target={q}; \
+         if [ ! -e \"$target\" ]; then echo '__RUFE_MISSING__'; exit 0; fi; \
+         if [ -d \"$target\" ]; then echo '__RUFE_DIR__'; else echo '__RUFE_FILE__'; fi; \
+         if command -v lsof >/dev/null 2>&1; then \
+           echo '__RUFE_SRC_LSOF__'; \
+           if [ -d \"$target\" ]; then lsof -nP -F pcLuftn +D \"$target\" 2>/dev/null; else lsof -nP -F pcLuftn -- \"$target\" 2>/dev/null; fi; \
+         elif command -v fuser >/dev/null 2>&1; then \
+           echo '__RUFE_SRC_FUSER__'; \
+           LC_ALL=C fuser -v \"$target\" 2>&1 || true; \
+         else \
+           echo '__RUFE_NO_TOOL__'; \
+         fi"
+    );
+
+    let raw = exec_session_command(sessions, local_pty, session_id, distro, &script).await?;
+    if raw.lines().any(|line| line == "__RUFE_MISSING__") {
+        return Err(AppError::Validation(format!("路径不存在：{trimmed}")));
+    }
+    if raw.lines().any(|line| line == "__RUFE_NO_TOOL__") {
+        return Err(AppError::Validation(
+            "目标系统未安装 lsof 或 fuser，请先安装其中之一后重试".into(),
+        ));
+    }
+
+    let is_dir = raw.lines().any(|line| line == "__RUFE_DIR__");
+    let (source, body) = if let Some(idx) = raw.find("__RUFE_SRC_LSOF__") {
+        ("lsof", &raw[idx + "__RUFE_SRC_LSOF__".len()..])
+    } else if let Some(idx) = raw.find("__RUFE_SRC_FUSER__") {
+        ("fuser", &raw[idx + "__RUFE_SRC_FUSER__".len()..])
+    } else {
+        return Err(AppError::Io("无法识别文件占用检测结果".into()));
+    };
+
+    let holders = if source == "fuser" {
+        parse_fuser_file_locks(&target, body)
+    } else {
+        parse_lsof_file_locks(body)
+    };
+
+    Ok(FileLockReport {
+        target_path: trimmed,
+        is_dir,
+        scanned_files: usize::from(!is_dir),
+        truncated: false,
+        source: source.into(),
+        holders,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_listing_and_diff_keep_directories_first_and_preserve_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("z-folder")).unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"local").unwrap();
+        std::fs::write(dir.path().join("A.txt"), b"a").unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let (_, entries) = list_local_directory(root.clone()).await.unwrap();
+        assert_eq!(entries[0].name, "z-folder");
+        assert_eq!(entries[1].name, "A.txt");
+        let remote = ["b.txt", "only.txt", ".", ".."].map(|name| RemoteEntry {
+            name: name.into(),
+            path: format!("/{name}"),
+            is_dir: false,
+            size: 1,
+            modified_at: None,
+            permissions: None,
+        });
+        let diff = compare_entries(entries, remote.to_vec());
+        assert_eq!(diff.len(), 4);
+        assert!(diff[0].is_dir);
+        assert!(matches!(diff[1].status, DiffStatus::OnlyLocal));
+        assert!(matches!(diff[2].status, DiffStatus::SizeDiff));
+        assert_eq!(diff[2].remote_path.as_deref(), Some("/b.txt"));
+        assert_eq!(diff[2].local_path.as_deref().map(PathBuf::from), Some(dir.path().join("b.txt")));
+        assert!(matches!(diff[3].status, DiffStatus::OnlyRemote));
+    }
+
+    #[test]
+    fn comparison_detects_same_size_edits_outside_timestamp_tolerance() {
+        let compare = |time| {
+            let local = LocalEntry {
+                name: "a".into(),
+                path: "a".into(),
+                is_dir: false,
+                size: 42,
+                modified_at: Some(100),
+            };
+            let remote = RemoteEntry {
+                name: "a".into(),
+                path: "/a".into(),
+                is_dir: false,
+                size: 42,
+                modified_at: time,
+                permissions: None,
+            };
+            compare_entries(vec![local], vec![remote]).remove(0).status
+        };
+        assert!(matches!(compare(Some(90)), DiffStatus::NewerLocal));
+        assert!(matches!(compare(Some(110)), DiffStatus::NewerRemote));
+        assert!(matches!(compare(Some(102)), DiffStatus::Same));
+        assert!(matches!(compare(None), DiffStatus::Same));
+    }
 
     #[test]
     fn parses_linux_ss_and_netstat_listening_ports() {
@@ -776,5 +1041,46 @@ tcp6 LISTEN 0 511 [::]:3000 [::]:* users:((\"node\",pid=4201,fd=21))\n";
         assert_eq!(compose.len(), 1);
         assert_eq!(compose[0].name, "dtk");
         assert_eq!(compose[0].status, "running(5)");
+    }
+
+    #[test]
+    fn parses_lsof_and_fuser_file_locks() {
+        let lsof = "\
+p4201\n\
+cnode\n\
+Ljiyue\n\
+f21w\n\
+n/srv/app/my file.log\n\
+f22r\n\
+n/srv/app/data.db\n\
+p900\n\
+cnginx\n\
+u0\n\
+f10r\n\
+n/srv/app/data.db\n";
+        let parsed = parse_lsof_file_locks(lsof);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "nginx");
+        assert_eq!(parsed[0].pid, 900);
+        assert_eq!(parsed[0].user.as_deref(), Some("0"));
+        assert_eq!(parsed[1].name, "node");
+        assert_eq!(parsed[1].pid, 4201);
+        assert_eq!(parsed[1].user.as_deref(), Some("jiyue"));
+        assert_eq!(parsed[1].fd.as_deref(), Some("21w"));
+        assert_eq!(parsed[1].matched_paths.len(), 2);
+        assert_eq!(parsed[1].matched_paths[0], "/srv/app/my file.log");
+
+        let fuser = "\
+                     USER        PID ACCESS COMMAND\n\
+/srv/app/my data.db: root       900 F.... nginx\n\
+                     jiyue     4201 f.... node\n";
+        let fallback = parse_fuser_file_locks("/srv/app/my data.db", fuser);
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].name, "nginx");
+        assert_eq!(fallback[1].pid, 4201);
+        assert!(is_windows_path(r"C:\Users\demo\test.txt"));
+        assert!(is_windows_path("D:/work/app"));
+        assert!(is_windows_path(r"\\server\share\file"));
+        assert!(!is_windows_path("/home/demo/test.txt"));
     }
 }

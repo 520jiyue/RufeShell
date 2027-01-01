@@ -15,6 +15,7 @@ export function mountShell(): void {
           <div class="titlebar-tools">
             <button id="open-history" class="tool-pill" type="button" data-i18n-title="titlebar.historyTitle" title="历史指令记录 (Ctrl+H)">${icon("history")}<span data-i18n="titlebar.history">历史指令</span></button>
             <button id="open-snippets" class="tool-pill" type="button" data-i18n-title="titlebar.snippetsTitle" title="常用命令收藏 (Ctrl+K)">${icon("bookmark")}<span data-i18n="titlebar.snippets">常用命令</span></button>
+            <button id="open-file-locks" class="tool-pill" type="button" data-i18n-title="ops.locksQuickTitle" title="检测本机文件或文件夹被哪个进程占用">${icon("lock")}<span data-i18n="ops.tabLocks">文件占用</span></button>
             <button id="admin-launch-btn" class="tool-pill" type="button" title="以管理员权限重新启动 RufeShell">${icon("shield")}<span id="admin-launch-label">管理员启动</span></button>
             <button id="open-settings" class="icon-button" type="button" data-i18n-title="titlebar.settingsTitle" data-i18n-aria="titlebar.settings" title="工作台与终端设置 (Ctrl+,)" aria-label="设置">${icon("settings")}</button>
             <button id="open-shortcuts" class="icon-button" type="button" data-i18n-title="titlebar.shortcutsTitle" data-i18n-aria="titlebar.shortcuts" title="快捷键说明 (F1)" aria-label="快捷键说明">${icon("keyboard")}</button>
@@ -231,6 +232,7 @@ export function mountShell(): void {
                 <div class="ops-tabs" role="tablist">
                   <button type="button" class="ops-tab active" data-ops-tab="trends">${icon("activity")}<span data-i18n="ops.tabTrends">资源历史与告警</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="ports">${icon("network")}<span data-i18n="ops.tabPorts">端口占用</span></button>
+                  <button type="button" class="ops-tab" data-ops-tab="locks">${icon("lock")}<span data-i18n="ops.tabLocks">文件占用</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="processes">${icon("terminal")}<span data-i18n="ops.tabProcesses">进程管理</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="services">${icon("settings")}<span data-i18n="ops.tabServices">Systemd 服务</span></button>
                   <button type="button" class="ops-tab" data-ops-tab="docker">${icon("box")}<span data-i18n="ops.tabDocker">Docker 管理</span></button>
@@ -259,6 +261,25 @@ export function mountShell(): void {
                   </div>
                   <div id="ops-ports-list" class="ops-table-list"></div>
                 </div>
+                <div id="ops-locks-panel" class="ops-panel hidden">
+                  <div class="ops-filterbar">
+                    <input id="ops-locks-path" type="search" data-i18n-placeholder="ops.locksPathPlaceholder" placeholder="输入或粘贴文件/文件夹路径（如 C:\\path\\to\\file.db 或 /var/log/app.log）…" />
+                    <button id="ops-locks-pick-file" type="button" class="subtle">${icon("file")}<span data-i18n="ops.locksPickFile">选择文件</span></button>
+                    <button id="ops-locks-pick-dir" type="button" class="subtle">${icon("folder")}<span data-i18n="ops.locksPickDir">选择文件夹</span></button>
+                    <button id="ops-locks-scan" type="button" class="primary">${icon("search")}<span data-i18n="ops.locksScan">检测占用</span></button>
+                    <span id="ops-locks-summary" class="ops-summary-pill"></span>
+                  </div>
+                  <div id="ops-locks-banner" class="locks-banner hidden"></div>
+                  <div class="ops-table-head locks-cols">
+                    <span data-i18n="ops.colPid">PID</span><span data-i18n="ops.locksColProc">进程 / 服务</span><span data-i18n="ops.locksColType">类型</span><span data-i18n="ops.locksColPath">占用路径</span><span data-i18n="common.action">操作</span>
+                  </div>
+                  <div id="ops-locks-list" class="ops-table-list"></div>
+                  <div id="ops-locks-drop-overlay" class="locks-drop-overlay hidden" aria-hidden="true">
+                    ${icon("lock")}
+                    <strong data-i18n="ops.locksDropTitle">释放以检测文件/文件夹占用</strong>
+                    <span id="ops-locks-drop-name"></span>
+                  </div>
+                </div>
                 <div id="ops-processes-panel" class="ops-panel hidden">
                   <div class="ops-filterbar">
                     <input id="ops-proc-search" type="search" data-i18n-placeholder="ops.procSearch" placeholder="搜索进程名 / PID / 用户 / 命令行…" />
@@ -268,6 +289,7 @@ export function mountShell(): void {
                       <option value="pid" data-i18n="ops.procSortPid">按 PID 升序</option>
                     </select>
                     <button id="ops-proc-refresh" type="button" class="subtle">${icon("refresh")}<span data-i18n="common.refresh">刷新</span></button>
+                    <span id="ops-proc-count" class="ops-summary-pill" role="status"></span>
                   </div>
                   <div class="ops-table-head proc-cols">
                     <span data-i18n="ops.colPid">PID</span><span data-i18n="ops.colUser">用户</span><span data-i18n="ops.colCpu">CPU</span><span data-i18n="ops.colMem">内存</span><span data-i18n="ops.colState">状态</span><span data-i18n="ops.colCmd">命令</span><span data-i18n="common.action">操作</span>
@@ -604,6 +626,7 @@ export function mountShell(): void {
           <label class="check-pill settings-timeout-option"><input id="setting-broadcast-idle-off" type="checkbox" /><span data-i18n="settings.broadcastIdleOff">关闭群发空闲自动停止</span></label>
         </div>
         <div class="settings-toggles">
+          <label class="check-pill"><input id="setting-remember-window" type="checkbox" /><span data-i18n="settings.rememberWindow">记住窗口大小和位置</span></label>
           <label class="check-pill"><input id="setting-auto-reconnect" type="checkbox" /><span data-i18n="settings.autoReconnect">网络波动断开时自动重连（保留终端输出）</span></label>
           <label class="check-pill"><input id="setting-copy-on-select" type="checkbox" /><span data-i18n="settings.copyOnSelect">选中终端文本自动复制到剪贴板</span></label>
           <label class="check-pill"><input id="setting-right-click-paste" type="checkbox" /><span data-i18n="settings.rightClickPaste">在终端中右键直接粘贴剪贴板内容</span></label>
@@ -697,7 +720,7 @@ export function mountShell(): void {
       <div class="editor-heading">
         <div>
           <span class="eyebrow">REMOTE TEXT EDITOR</span>
-          <h2 id="editor-title" data-i18n="editor.quickViewTitle">快速查看</h2>
+          <h2 id="editor-title"></h2>
           <p id="editor-path"></p>
         </div>
         <button type="button" class="icon-button close-editor" data-i18n-aria="common.close" aria-label="关闭">${icon("x")}</button>
@@ -705,10 +728,10 @@ export function mountShell(): void {
       <textarea id="file-editor" spellcheck="false"></textarea>
       <div id="editor-error" class="form-error"></div>
       <div class="editor-footer">
-        <span data-i18n="editor.footer">仅支持 1 MB 以内的 UTF-8 文本 · Ctrl+S 保存</span>
+        <span id="editor-hint"></span>
         <div class="dialog-actions">
           <button type="button" class="subtle close-editor" data-i18n="common.cancel">取消</button>
-          <button id="save-remote-file" class="primary" type="button" data-i18n="editor.saveBtn">保存修改</button>
+          <button id="save-remote-file" class="primary" type="button"></button>
         </div>
       </div>
     </dialog>
@@ -891,6 +914,37 @@ export function mountShell(): void {
           <label class="check-pill prompt-remember"><input id="local-priv-remember" type="checkbox" /><span data-i18n="localPriv.remember">记住此选择，不再询问（可在“设置”中修改）</span></label>
           <div class="dialog-actions">
             <button type="button" class="subtle close-dialog" data-i18n="common.cancel">取消</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="file-locks-dialog" class="wide-dialog locks-quick-dialog">
+      <div class="modal-shell">
+        <div class="modal-head">
+          <div>
+            <span class="eyebrow" data-i18n="ops.locksQuickEyebrow">FILE LOCK INSPECTOR</span>
+            <h2 data-i18n="ops.locksQuickHeading">本机文件占用检测</h2>
+          </div>
+          <button type="button" class="icon-button close-dialog" data-i18n-aria="common.close" aria-label="关闭">${icon("x")}</button>
+        </div>
+        <div class="locks-dialog-body">
+          <div class="ops-filterbar">
+            <input id="quick-locks-path" type="search" data-i18n-placeholder="ops.locksQuickPlaceholder" placeholder="拖入文件/文件夹，或粘贴路径（如 C:\\path\\to\\file.db）…" />
+            <button id="quick-locks-pick-file" type="button" class="subtle">${icon("file")}<span data-i18n="ops.locksPickFile">选择文件</span></button>
+            <button id="quick-locks-pick-dir" type="button" class="subtle">${icon("folder")}<span data-i18n="ops.locksPickDir">选择文件夹</span></button>
+            <button id="quick-locks-scan" type="button" class="primary">${icon("search")}<span data-i18n="ops.locksScan">检测占用</span></button>
+            <span id="quick-locks-summary" class="ops-summary-pill"></span>
+          </div>
+          <div id="quick-locks-banner" class="locks-banner hidden"></div>
+          <div class="ops-table-head locks-cols">
+            <span data-i18n="ops.colPid">PID</span><span data-i18n="ops.locksColProc">进程 / 服务</span><span data-i18n="ops.locksColType">类型</span><span data-i18n="ops.locksColPath">占用路径</span><span data-i18n="common.action">操作</span>
+          </div>
+          <div id="quick-locks-list" class="ops-table-list"></div>
+          <div id="quick-locks-drop-overlay" class="locks-drop-overlay hidden" aria-hidden="true">
+            ${icon("lock")}
+            <strong data-i18n="ops.locksDropTitle">释放以检测文件/文件夹占用</strong>
+            <span id="quick-locks-drop-name"></span>
           </div>
         </div>
       </div>

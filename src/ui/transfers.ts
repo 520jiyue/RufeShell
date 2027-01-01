@@ -11,7 +11,7 @@ import type {
 } from "../types.ts";
 import { $, escapeHtml, formatBytes, notify } from "../utils.ts";
 
-let conflictResolver: ((policy: ConflictPolicy | null) => void) | null = null;
+let conflictQueue = Promise.resolve();
 const completionWaiters = new Map<string, () => void>();
 let onAnyTransferDone: (sessionId: string, direction: TransferDirection) => void = () => {};
 const throughputSamples: { time: number; bytes: number }[] = [];
@@ -198,6 +198,13 @@ export function openTransferDialog(): void {
 }
 
 function askConflictPolicy(conflicts: TransferConflict[]): Promise<ConflictPolicy | null> {
+  // Inspections can finish together. Reuse the dialog only after its close event.
+  const answer = conflictQueue.then(() => showConflictDialog(conflicts));
+  conflictQueue = answer.then(() => {}, () => {});
+  return answer;
+}
+
+function showConflictDialog(conflicts: TransferConflict[]): Promise<ConflictPolicy | null> {
   const hasPartial = conflicts.some(item => item.part_bytes > 0);
   const body = $("#conflict-list");
   body.innerHTML = conflicts
@@ -221,14 +228,15 @@ function askConflictPolicy(conflicts: TransferConflict[]): Promise<ConflictPolic
 
   $("#conflict-resume-btn").classList.toggle("hidden", !hasPartial);
   const dialog = $<HTMLDialogElement>("#conflict-dialog");
+  dialog.returnValue = "";
   dialog.showModal();
 
   return new Promise(resolve => {
-    conflictResolver = policy => {
-      conflictResolver = null;
-      if (dialog.open) dialog.close();
-      resolve(policy);
-    };
+    dialog.addEventListener("close", () => {
+      const choice = dialog.returnValue;
+      resolve(choice === "overwrite" || choice === "rename" || choice === "skip" || choice === "resume"
+        ? choice : null);
+    }, { once: true });
   });
 }
 
@@ -247,6 +255,7 @@ export async function startFileUploads(
   localPaths: string[],
   remoteDirectory: string,
 ): Promise<void> {
+  const sessionId = session.id;
   const pairs: [string, string][] = [];
   for (const localPath of localPaths) {
     const name = localPath.split(/[\\/]/).pop();
@@ -258,7 +267,7 @@ export async function startFileUploads(
 
   let policy: ConflictPolicy = "ask";
   try {
-    const conflicts = await api.inspectTransferConflicts(session.id, "upload", pairs);
+    const conflicts = await api.inspectTransferConflicts(sessionId, "upload", pairs);
     if (conflicts.length > 0) {
       const chosen = await askConflictPolicy(conflicts);
       if (!chosen) return;
@@ -271,10 +280,11 @@ export async function startFileUploads(
 
   const waiterIds: string[] = [];
   for (const [localPath, remotePath] of pairs) {
+    if (state.sessions.get(sessionId) !== session || session.status !== "connected") break;
     try {
       const task = upsertTransferTask(
         await api.enqueueTransfer({
-          sessionId: session.id,
+          sessionId,
           direction: "upload",
           localPath,
           remotePath,
@@ -312,9 +322,10 @@ export async function startFileDownload(
   remotePath: string,
   localPath: string,
 ): Promise<void> {
+  const sessionId = session.id;
   let policy: ConflictPolicy = "ask";
   try {
-    const conflicts = await api.inspectTransferConflicts(session.id, "download", [
+    const conflicts = await api.inspectTransferConflicts(sessionId, "download", [
       [localPath, remotePath],
     ]);
     if (conflicts.length > 0) {
@@ -328,8 +339,9 @@ export async function startFileDownload(
   }
 
   try {
+    if (state.sessions.get(sessionId) !== session || session.status !== "connected") return;
     const task = await api.enqueueTransfer({
-      sessionId: session.id,
+      sessionId,
       direction: "download",
       localPath,
       remotePath,
@@ -416,13 +428,7 @@ export async function initTransfersUI(): Promise<void> {
 
   $("#conflict-dialog").addEventListener("click", event => {
     const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-conflict-choice]");
-    if (!btn || !conflictResolver) return;
-    const choice = btn.dataset.conflictChoice!;
-    conflictResolver(choice === "cancel" ? null : (choice as ConflictPolicy));
-  });
-
-  $("#conflict-dialog").addEventListener("close", () => {
-    if (conflictResolver) conflictResolver(null);
+    if (btn) $<HTMLDialogElement>("#conflict-dialog").close(btn.dataset.conflictChoice);
   });
 
   await onTransferEvent(task => {

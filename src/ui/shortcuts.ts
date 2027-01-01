@@ -32,6 +32,10 @@ const SHORTCUT_ITEMS: { groupKey: TranslationKey; keys: string; descKey: Transla
   { groupKey: "shortcuts.groupTerminal", keys: "Ctrl + = / -", descKey: "shortcuts.fontSize" },
   { groupKey: "shortcuts.groupTerminal", keys: "Ctrl + E", descKey: "shortcuts.toggleFiles" },
   { groupKey: "shortcuts.groupTerminal", keys: "Ctrl + M", descKey: "shortcuts.toggleMetrics" },
+  { groupKey: "shortcuts.groupFiles", keys: "Ctrl + F", descKey: "shortcuts.filterList" },
+  { groupKey: "shortcuts.groupFiles", keys: "Ctrl + L", descKey: "shortcuts.focusRemotePath" },
+  { groupKey: "shortcuts.groupFiles", keys: "Alt + ↑", descKey: "files.parentDir" },
+  { groupKey: "shortcuts.groupFiles", keys: "F5", descKey: "shortcuts.refreshList" },
   { groupKey: "shortcuts.groupCommands", keys: "Ctrl + H", descKey: "shortcuts.openHistory" },
   { groupKey: "shortcuts.groupCommands", keys: "Ctrl + K", descKey: "shortcuts.openSnippets" },
   { groupKey: "shortcuts.groupCommands", keys: "Alt + 1 ~ 9", descKey: "shortcuts.triggerSnippet" },
@@ -80,6 +84,18 @@ export function initShortcuts(handlers: ShortcutHandlers): void {
 
     if (anyModalOpen) return;
 
+    if (event.key === "F5" && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      const view = document.querySelector("#ops-view:not(.hidden), #dual-files-view:not(.hidden)");
+      if (view?.getClientRects().length) {
+        event.preventDefault();
+        const active = Array.from(view.querySelectorAll<HTMLButtonElement>(
+          'button[id$="-refresh"], #dual-refresh-btn, #ops-locks-scan',
+        )).find(button => button.getClientRects().length);
+        if (!event.repeat) active?.click();
+      }
+      return;
+    }
+
     if (handlers.handleSnippetShortcut(event)) return;
 
     const ctrl = event.ctrlKey || event.metaKey;
@@ -109,7 +125,13 @@ export function initShortcuts(handlers: ShortcutHandlers): void {
       handlers.openSnippets();
     } else if (key === "f" && !event.shiftKey) {
       event.preventDefault();
-      handlers.openSearch();
+      const field = Array.from(document.querySelectorAll<HTMLInputElement>(
+        '#ops-view:not(.hidden) input[type="search"]',
+      )).find(input => input.getClientRects().length);
+      if (field) {
+        field.focus();
+        field.select();
+      } else handlers.openSearch();
     } else if (key === "l" && event.shiftKey) {
       event.preventDefault();
       handlers.clearTerminal();

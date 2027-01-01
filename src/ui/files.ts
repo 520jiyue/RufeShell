@@ -1,8 +1,15 @@
 import { api, dialogs, friendlyError, onDragDropEvent } from "../api.ts";
+import {
+  clearFileLockDrop,
+  handleFileLockDrop,
+  handleQuickFileLockDrop,
+  setFileLockDropHover,
+} from "./ops.ts";
 import { onLanguageChange, t } from "../i18n/index.ts";
 import { icon } from "../icons.ts";
 import { getActiveSession, state, supportsSftp } from "../state.ts";
-import type { Session } from "../types.ts";
+import { clearRows, renderRows } from "./rows.ts";
+import type { RemoteEntry, Session } from "../types.ts";
 import {
   $,
   escapeHtml,
@@ -20,6 +27,7 @@ import {
 } from "./transfers.ts";
 
 let draggedFilePaths: string[] = [];
+let chmodRequest = 0;
 let onOpenDualPane: () => void = () => {};
 
 export function setDualPaneOpenHandler(handler: () => void): void {
@@ -35,51 +43,73 @@ function joinRemote(base: string, name: string): string {
   return clean ? `${clean}/${name}` : `/${name}`;
 }
 
+const directories = new WeakMap<Session, { entries: RemoteEntry[]; updated: number; id: string; path: string }>();
+
+function renderDirectory(session: Session, reset = false): void {
+  const data = directories.get(session);
+  if (!data || data.id !== session.id || data.path !== session.path) return;
+  const input = $<HTMLInputElement>(".file-filter", session.fileElement);
+  const query = input.value.trim().toLowerCase();
+  const entries = query ? data.entries.filter(entry => entry.name.toLowerCase().includes(query)) : data.entries;
+  $(".file-count", session.fileElement).textContent = query
+    ? `${entries.length} / ${data.entries.length}` : String(entries.length);
+  const list = $(".file-list", session.fileElement);
+  renderRows(list, entries, 38, entry => `
+    <div class="file-row" data-row-key="${escapeHtml(entry.path)}" data-path="${escapeHtml(entry.path)}" data-name="${escapeHtml(entry.name)}" data-dir="${entry.is_dir}">
+      <button class="file-name ${entry.is_dir ? "directory" : ""}" type="button" data-path="${escapeHtml(entry.path)}" title="${escapeHtml(entry.name)}">
+        <span class="file-icon-badge ${entry.is_dir ? "is-dir" : ""}">${icon(entry.is_dir ? "folder" : "file")}</span>
+        <span class="file-label">${escapeHtml(entry.name)}</span>
+      </button>
+      <span class="file-size">${entry.is_dir ? escapeHtml(t("common.dir")) : formatBytes(entry.size)}</span>
+    </div>`,
+    `<div class="empty-files">${escapeHtml(t(query ? "files.noMatches" : "files.empty"))}</div>`, reset);
+}
+
+export function refreshDirectoryOnActivate(session: Session): void {
+  const data = directories.get(session);
+  if (session.filesLoaded && data?.id === session.id && data.path === session.path && Date.now() - data.updated < 5000) return;
+  void loadDirectory(session.id, session.path);
+}
+
 export async function loadDirectory(id: string, path: string): Promise<void> {
   const session = state.sessions.get(id);
-  if (!session || session.status !== "connected") return;
-
-  while (session.loadingFiles) {
-    await new Promise(resolve => window.setTimeout(resolve, 30));
-  }
-  if (session.status !== "connected" || session.id !== id) return;
+  if (!session || session.status !== "connected" || session.mode === "dual") return;
 
   const request = ++session.directoryRequest;
-  session.loadingFiles = true;
+  const isCurrent = () => request === session.directoryRequest && state.sessions.get(id) === session
+    && session.status === "connected" && session.mode !== "dual";
   if (state.activeId === id) setGlobalStatus(t("files.loading"));
 
   const list = $<HTMLDivElement>(".file-list", session.fileElement);
+  list.setAttribute("aria-busy", "true");
   if (!session.filesLoaded) {
+    clearRows(list);
     list.innerHTML = `<div class="empty-files">${escapeHtml(t("files.loading"))}</div>`;
   }
 
   try {
     const targetPath = path || (await api.resolveRemotePath(id, ".").catch(() => "/"));
+    if (!isCurrent()) return;
     const entries = await api.listDirectory(id, targetPath);
-    if (request !== session.directoryRequest || state.sessions.get(id) !== session) return;
+    if (!isCurrent()) return;
 
+    const cached = directories.get(session);
+    const changed = cached?.id !== id || cached.path !== targetPath;
+    if (changed) $<HTMLInputElement>(".file-filter", session.fileElement).value = "";
     session.path = targetPath;
     session.filesLoaded = true;
     if (state.activeId === id) {
       $<HTMLInputElement>("#remote-path").value = targetPath;
     }
 
-    list.innerHTML =
-      entries
-        .map(
-          entry => `
-            <div class="file-row" data-path="${escapeHtml(entry.path)}" data-name="${escapeHtml(entry.name)}" data-dir="${entry.is_dir}">
-              <button class="file-name ${entry.is_dir ? "directory" : ""}" type="button" data-path="${escapeHtml(entry.path)}" title="${escapeHtml(entry.name)}">
-                <span class="file-icon-badge ${entry.is_dir ? "is-dir" : ""}">${icon(entry.is_dir ? "folder" : "file")}</span>
-                <span class="file-label">${escapeHtml(entry.name)}</span>
-              </button>
-              <span class="file-size">${entry.is_dir ? escapeHtml(t("common.dir")) : formatBytes(entry.size)}</span>
-            </div>
-          `,
-        )
-        .join("") || `<div class="empty-files">${escapeHtml(t("files.empty"))}</div>`;
+    directories.set(session, { entries, updated: Date.now(), id, path: targetPath });
+    renderDirectory(session, changed);
   } catch (error) {
-    if (request !== session.directoryRequest || state.sessions.get(id) !== session) return;
+    if (!isCurrent()) return;
+    clearRows(list);
+    directories.delete(session);
+    session.filesLoaded = false;
+    $(".file-count", session.fileElement).textContent = "";
     const message = friendlyError(error);
     list.innerHTML = `
       <div class="empty-files file-error">
@@ -89,12 +119,12 @@ export async function loadDirectory(id: string, path: string): Promise<void> {
       </div>
     `;
     list.querySelector(".retry-files")?.addEventListener("click", () => {
-      void loadDirectory(session.id, session.path);
+      void loadDirectory(session.id, path);
     });
     notify(message, true);
   } finally {
-    if (request === session.directoryRequest) session.loadingFiles = false;
-    if (state.activeId === id) setGlobalStatus(t("common.ready"));
+    if (request === session.directoryRequest) list.removeAttribute("aria-busy");
+    if (isCurrent() && state.activeId === id) setGlobalStatus(t("common.ready"));
   }
 }
 
@@ -175,21 +205,27 @@ function openDeleteConfirmation(session: Session, path: string, isDir: boolean):
 }
 
 async function openChmodModal(session: Session, path: string): Promise<void> {
+  const id = session.id;
+  const request = ++chmodRequest;
+  const isCurrent = () => request === chmodRequest && session === getActiveSession()
+    && id === session.id && session.status === "connected" && session.mode === "terminal";
   try {
-    const mode = await api.getRemotePermissions(session.id, path);
+    const mode = await api.getRemotePermissions(id, path);
+    if (!isCurrent()) return;
     const dialog = $<HTMLDialogElement>("#chmod-dialog");
-    dialog.dataset.session = session.id;
+    dialog.dataset.session = id;
     dialog.dataset.path = path;
     $("#chmod-target-path").textContent = path;
     syncChmodUI(mode);
     dialog.showModal();
   } catch (error) {
-    notify(friendlyError(error), true);
+    if (isCurrent()) notify(friendlyError(error), true);
   }
 }
 
 function syncChmodUI(mode: number): void {
-  const clean = mode & 0o777;
+  const clean = mode & 0o7777;
+  $("#chmod-dialog").dataset.specialBits = String(clean & 0o7000);
   $<HTMLInputElement>("#chmod-octal").value = clean.toString(8).padStart(3, "0");
   document.querySelectorAll<HTMLInputElement>("[data-chmod-bit]").forEach(box => {
     const bit = parseInt(box.dataset.chmodBit!, 8);
@@ -198,15 +234,15 @@ function syncChmodUI(mode: number): void {
 }
 
 function readChmodCheckboxes(): number {
-  let mode = 0;
+  let mode = Number($("#chmod-dialog").dataset.specialBits ?? 0);
   document.querySelectorAll<HTMLInputElement>("[data-chmod-bit]").forEach(box => {
     if (box.checked) mode |= parseInt(box.dataset.chmodBit!, 8);
   });
   return mode;
 }
 
-function clearFileDrop(): void {
-  draggedFilePaths = [];
+function clearFileDrop(endDrag = true): void {
+  if (endDrag) draggedFilePaths = [];
   $("#files-panel").classList.remove("drag-active");
   $("#file-drop-hint").classList.add("hidden");
   document.querySelectorAll(".file-row.drop-target").forEach(row => row.classList.remove("drop-target"));
@@ -223,10 +259,45 @@ export async function initFilesPanel(): Promise<void> {
   onLanguageChange(() => {
     const toggleBtn = $<HTMLButtonElement>("#toggle-files");
     toggleBtn.title = t(panel.classList.contains("hidden") ? "session.showFiles" : "session.hideFiles");
-    const active = getActiveSession();
-    if (active && active.kind === "ssh" && active.status === "connected" && active.filesLoaded) {
-      void loadDirectory(active.id, active.path);
+    for (const session of state.sessions.values()) {
+      const filter = $<HTMLInputElement>(".file-filter", session.fileElement);
+      filter.placeholder = t("files.filter");
+      filter.setAttribute("aria-label", filter.placeholder);
+      renderDirectory(session);
     }
+  });
+
+  panel.addEventListener("input", event => {
+    const session = getActiveSession();
+    if (session && (event.target as Element).matches(".file-filter")) renderDirectory(session, true);
+  });
+
+  panel.addEventListener("keydown", event => {
+    const session = getActiveSession();
+    if (!session || event.isComposing) return;
+    const input = $<HTMLInputElement>(".file-filter", session.fileElement);
+    const key = event.key.toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && key === "f") {
+      input.focus();
+      input.select();
+    } else if ((event.ctrlKey || event.metaKey) && key === "l") {
+      $<HTMLInputElement>("#remote-path").select();
+    } else if (event.altKey && key === "arrowup") {
+      $("#parent-directory").click();
+    } else if (key === "f5") {
+      $("#refresh-files").click();
+    } else if (event.target === input && (key === "arrowdown" || key === "enter")) {
+      if ($(".file-list", session.fileElement).scrollTop > 0) renderDirectory(session, true);
+      const first = session.fileElement.querySelector<HTMLButtonElement>(".file-name");
+      if (key === "enter") first?.click();
+      else first?.focus();
+    } else if (key === "escape" && input.value) {
+      input.value = "";
+      renderDirectory(session, true);
+      input.focus();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
   });
 
   $("#toggle-files").addEventListener("click", toggleFilesPanel);
@@ -258,9 +329,12 @@ export async function initFilesPanel(): Promise<void> {
   $("#file-containers").addEventListener("click", async event => {
     const target = event.target as HTMLElement;
     const session = getActiveSession();
-    const directory = target.closest<HTMLButtonElement>(".directory");
-    if (directory && session) {
-      await loadDirectory(session.id, directory.dataset.path!);
+    const file = target.closest<HTMLButtonElement>(".file-name");
+    if (!file || !session || !session.fileElement.contains(file)) return;
+    if (file.classList.contains("directory")) {
+      await loadDirectory(session.id, file.dataset.path!);
+    } else {
+      await openRemoteFile(session, file.dataset.path!, file.title, "view");
     }
   });
 
@@ -288,7 +362,8 @@ export async function initFilesPanel(): Promise<void> {
   $<HTMLInputElement>("#chmod-octal").addEventListener("input", event => {
     const raw = (event.target as HTMLInputElement).value.trim();
     if (/^[0-7]{3,4}$/.test(raw)) {
-      const parsed = parseInt(raw, 8) & 0o777;
+      const parsed = parseInt(raw, 8);
+      $("#chmod-dialog").dataset.specialBits = String(parsed & 0o7000);
       document.querySelectorAll<HTMLInputElement>("[data-chmod-bit]").forEach(box => {
         const bit = parseInt(box.dataset.chmodBit!, 8);
         box.checked = (parsed & bit) !== 0;
@@ -358,6 +433,8 @@ export async function initFilesPanel(): Promise<void> {
     menu.querySelectorAll<HTMLButtonElement>("button").forEach(button =>
       button.addEventListener("click", () => {
         hideContextMenu();
+        if (session !== getActiveSession() || session.status !== "connected"
+          || session.mode !== "terminal" || (row && !session.fileElement.contains(row))) return;
         const action = button.dataset.action;
         if (action === "upload") void uploadToSession(session);
         if (action === "upload-dir") void uploadDirectoryToSession(session);
@@ -405,6 +482,7 @@ export async function initFilesPanel(): Promise<void> {
     const payload = event.payload;
     if (payload.type === "leave") {
       clearFileDrop();
+      clearFileLockDrop();
       return;
     }
     if (payload.type === "enter") {
@@ -418,8 +496,45 @@ export async function initFilesPanel(): Promise<void> {
             x: payload.position.x / window.devicePixelRatio,
             y: payload.position.y / window.devicePixelRatio,
           };
-    const bounds = panel.getBoundingClientRect();
+
+    const quickDialog = document.querySelector<HTMLDialogElement>("#file-locks-dialog");
+    if (quickDialog?.open) {
+      if (payload.type === "drop") {
+        handleQuickFileLockDrop(payload.paths.length ? payload.paths : draggedFilePaths);
+      } else {
+        setFileLockDropHover(draggedFilePaths, true);
+      }
+      clearFileDrop(payload.type === "drop");
+      return;
+    }
+
     const session = getActiveSession();
+    const locksPanel = $("#ops-locks-panel");
+    const locksVisible =
+      locksPanel &&
+      !locksPanel.classList.contains("hidden") &&
+      session?.mode === "ops" &&
+      session.opsTab === "locks";
+    if (locksVisible) {
+      const locksBounds = locksPanel.getBoundingClientRect();
+      const insideLocks =
+        point.x >= locksBounds.left &&
+        point.x <= locksBounds.right &&
+        point.y >= locksBounds.top &&
+        point.y <= locksBounds.bottom;
+      if (insideLocks) {
+        if (payload.type === "drop") {
+          handleFileLockDrop(payload.paths.length ? payload.paths : draggedFilePaths);
+        } else if (session.kind !== "ssh") {
+          setFileLockDropHover(draggedFilePaths);
+        }
+        clearFileDrop(payload.type === "drop");
+        return;
+      }
+    }
+    clearFileLockDrop();
+
+    const bounds = panel.getBoundingClientRect();
     const inside =
       point.x >= bounds.left &&
       point.x <= bounds.right &&
@@ -427,7 +542,7 @@ export async function initFilesPanel(): Promise<void> {
       point.y <= bounds.bottom;
 
     if (!inside || panel.classList.contains("hidden") || !session || session.status !== "connected") {
-      clearFileDrop();
+      clearFileDrop(payload.type === "drop");
       return;
     }
 

@@ -143,11 +143,14 @@ export async function runSnippet(snippet: CommandSnippet, execute = true): Promi
 export function handleSnippetShortcut(event: KeyboardEvent): boolean {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
   if (!/^[1-9]$/.test(event.key)) return false;
+  const session = getActiveSession();
+  if (!session || session.mode !== "terminal" || session.status !== "connected"
+    || event.target !== session.terminal.textarea || event.isComposing) return false;
   const targetShortcut = `Alt+${event.key}`;
   const matched = state.workbench.snippets.find(item => item.shortcut === targetShortcut);
   if (!matched) return false;
   event.preventDefault();
-  void runSnippet(matched, true);
+  if (!event.repeat) void runSnippet(matched, true);
   return true;
 }
 

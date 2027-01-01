@@ -60,6 +60,7 @@ export function defaultSettings(): TerminalSettings {
   return {
     language: "zh-CN",
     close_action: "ask",
+    remember_window: true,
     local_shell_privilege: "ask",
     auto_check_updates: true,
     font_family: DEFAULT_TERMINAL_FONT,

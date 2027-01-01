@@ -339,8 +339,10 @@ impl russh_sftp::server::Handler for TestSftp {
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let files = self.files.lock().unwrap();
         let data = files.get(&path).ok_or(StatusCode::NoSuchFile)?;
-        let mut attrs = FileAttributes::default();
-        attrs.size = Some(data.len() as u64);
+        let mut attrs = FileAttributes {
+            size: Some(data.len() as u64),
+            ..Default::default()
+        };
         attrs.set_regular(true);
         Ok(Attrs { id, attrs })
     }

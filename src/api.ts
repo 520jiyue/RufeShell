@@ -16,6 +16,7 @@ import type {
   DockerImage,
   ElevationStatus,
   FileDiffEntry,
+  FileLockReport,
   ForwardRuleDraft,
   ForwardRuleInfo,
   ListeningPort,
@@ -388,6 +389,12 @@ export const api = {
     }),
   listListeningPorts: (sessionId: string, distro?: string | null) =>
     invoke<ListeningPort[]>("list_listening_ports", { sessionId, distro: distro || null }),
+  detectFileLocks: (sessionId: string | null, path: string, distro?: string | null) =>
+    invoke<FileLockReport>("detect_file_locks", { sessionId, path, distro: distro || null }),
+  killLocalProcess: (pid: number, force: boolean) =>
+    invoke<void>("kill_local_process", { pid, force }),
+  revealLocalPath: (path: string) =>
+    invoke<void>("reveal_local_path", { path }),
 
   systemMetrics: (sessionId: string, distro?: string | null) =>
     invoke<SystemMetrics>("system_metrics", { sessionId, distro: distro || null }),
@@ -398,6 +405,8 @@ export const dialogs = {
   pickUploadFile: () => open({ multiple: true, title: t("dialog.pickUploadFiles") }),
   pickUploadDirectory: () => open({ directory: true, multiple: false, title: t("dialog.pickUploadDir") }),
   pickDownloadDirectory: () => open({ directory: true, multiple: false, title: t("dialog.pickDownloadDir") }),
+  pickLockFile: () => open({ multiple: false, title: t("ops.locksPickFile") }),
+  pickLockDirectory: () => open({ directory: true, multiple: false, title: t("ops.locksPickDir") }),
   pickSavePath: (defaultPath: string) => save({ defaultPath, title: t("dialog.pickSaveFile") }),
   pickExportPath: () =>
     save({

@@ -169,6 +169,7 @@ export interface WorkbenchLayoutSettings {
 export interface TerminalSettings {
   language: LanguageId | string;
   close_action: CloseAction | string;
+  remember_window: boolean;
   local_shell_privilege: LocalShellPrivilege | string;
   auto_check_updates: boolean;
   font_family: string;
@@ -419,7 +420,28 @@ export type SessionEvent =
   | { kind: "output"; session_id: string; data: string };
 
 export type SessionMode = "terminal" | "dual" | "ops";
-export type OpsTab = "trends" | "ports" | "processes" | "services" | "docker" | "forwards";
+export type OpsTab = "trends" | "ports" | "locks" | "processes" | "services" | "docker" | "forwards";
+
+export interface FileLockHolder {
+  pid: number;
+  name: string;
+  app_type: string;
+  service_name: string | null;
+  executable_path: string | null;
+  user: string | null;
+  fd: string | null;
+  matched_paths: string[];
+  critical: boolean;
+}
+
+export interface FileLockReport {
+  target_path: string;
+  is_dir: boolean;
+  scanned_files: number;
+  truncated: boolean;
+  source: string;
+  holders: FileLockHolder[];
+}
 
 export interface Session {
   id: string;
@@ -440,12 +462,11 @@ export interface Session {
   view: "terminal" | "files";
   mode: SessionMode;
   opsTab: OpsTab;
-  loadingFiles: boolean;
   filesLoaded: boolean;
   directoryRequest: number;
   metricsTimer?: number;
   metricsIntervalMs?: number;
-  refreshingMetrics: boolean;
+  refreshingMetrics: symbol | null;
   manualClose: boolean;
   reconnectAttempts: number;
   reconnectGeneration: number;

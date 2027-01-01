@@ -1,6 +1,6 @@
 import { api, dialogs, friendlyError } from "../api.ts";
 import { t } from "../i18n/index.ts";
-import { defaultConnectionMeta, flushWorkbenchState, getConnectionMeta, state } from "../state.ts";
+import { defaultConnectionMeta, flushWorkbenchState, getActiveSession, getConnectionMeta, state } from "../state.ts";
 import type { AuthKind, Connection, ProxyKind, Session } from "../types.ts";
 import { icon } from "../icons.ts";
 import { initSshAuth } from "./sshAuth.ts";
@@ -17,6 +17,15 @@ let callbacks: DialogCallbacks = {
 
 let editingConnectionId: string | null = null;
 let jumpIds: string[] = [];
+let originalEditorText = "";
+let editorLineEnding = "\n";
+
+function syncProxyFields(): void {
+  const disabled = $<HTMLSelectElement>('[name="proxy_kind"]').value === "none";
+  const fields = $("#proxy-fields");
+  fields.classList.toggle("hidden", disabled);
+  fields.querySelectorAll("input").forEach(input => { input.disabled = disabled; });
+}
 
 function setAuthFieldsVisibility(auth: AuthKind, isEditing: boolean): void {
   $("#password-field").classList.toggle("hidden", auth !== "password");
@@ -79,7 +88,7 @@ export function openConnectionDialog(profileToEdit?: Connection): void {
     $<HTMLInputElement>('[name="proxy_port"]').value = "8080";
     setAuthFieldsVisibility("password", false);
   }
-  $("#proxy-fields").classList.toggle("hidden", $<HTMLSelectElement>('[name="proxy_kind"]').value === "none");
+  syncProxyFields();
 
   $("#form-error").textContent = "";
   $<HTMLDialogElement>("#connection-dialog").showModal();
@@ -126,6 +135,14 @@ function renderJumpHosts(): void {
   });
 }
 
+function setEditorMode(readOnly: boolean): void {
+  const name = $("#editor-dialog").dataset.name ?? "";
+  $("#editor-title").textContent = readOnly ? t("editor.quickViewName", { name }) : name;
+  $<HTMLTextAreaElement>("#file-editor").readOnly = readOnly;
+  $("#editor-hint").textContent = t(readOnly ? "editor.readOnly" : "editor.footer");
+  $("#save-remote-file").textContent = t(readOnly ? "common.edit" : "editor.saveBtn");
+}
+
 export async function openRemoteFile(
   session: Session,
   path: string,
@@ -135,14 +152,20 @@ export async function openRemoteFile(
   if (state.busy) return;
   state.busy = true;
   try {
-    const text = await api.readTextFile(session.id, path);
+    const id = session.id;
+    const text = await api.readTextFile(id, path);
+    if (getActiveSession() !== session || session.id !== id) return;
     const dialog = $<HTMLDialogElement>("#editor-dialog");
     dialog.dataset.session = session.id;
     dialog.dataset.path = path;
-    $("#editor-title").textContent = mode === "view" ? t("editor.quickViewName", { name }) : name;
+    dialog.dataset.name = name;
+    setEditorMode(mode === "view");
     $("#editor-path").textContent = path;
     const editor = $<HTMLTextAreaElement>("#file-editor");
+    // Textareas expose every line break as LF, even for remote CRLF files.
+    editorLineEnding = text.match(/\r\n|\r|\n/)?.[0] ?? "\n";
     editor.value = text;
+    originalEditorText = editor.value;
     $("#editor-error").textContent = "";
     dialog.showModal();
     editor.focus();
@@ -157,15 +180,25 @@ async function saveEditorContents(): Promise<void> {
   const dialog = $<HTMLDialogElement>("#editor-dialog");
   const session = state.sessions.get(dialog.dataset.session ?? "");
   const remotePath = dialog.dataset.path;
-  if (!session || !remotePath || state.busy) return;
+  const editor = $<HTMLTextAreaElement>("#file-editor");
+  if (!dialog.open || editor.readOnly || state.busy || !remotePath) return;
+  if (editor.value === originalEditorText) {
+    dialog.close();
+    return;
+  }
+  if (!session || session.status !== "connected") {
+    $("#editor-error").textContent = t("term.notConnected");
+    return;
+  }
 
   state.busy = true;
   $("#editor-error").textContent = "";
   const saveButton = $<HTMLButtonElement>("#save-remote-file");
   saveButton.disabled = true;
+  editor.readOnly = true;
 
   try {
-    await api.writeTextFile(session.id, remotePath, $<HTMLTextAreaElement>("#file-editor").value);
+    await api.writeTextFile(session.id, remotePath, editor.value.replaceAll("\n", editorLineEnding));
     dialog.close();
     notify(t("editor.saved"));
   } catch (error) {
@@ -173,6 +206,7 @@ async function saveEditorContents(): Promise<void> {
   } finally {
     state.busy = false;
     saveButton.disabled = false;
+    editor.readOnly = false;
   }
 }
 
@@ -204,9 +238,7 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
   document.querySelectorAll<HTMLInputElement>('[name="auth"]').forEach(input =>
     input.addEventListener("change", () => setAuthFieldsVisibility(input.value as AuthKind, Boolean(editingConnectionId))),
   );
-  $<HTMLSelectElement>('[name="proxy_kind"]').addEventListener("change", event => {
-    $("#proxy-fields").classList.toggle("hidden", (event.currentTarget as HTMLSelectElement).value === "none");
-  });
+  $<HTMLSelectElement>('[name="proxy_kind"]').addEventListener("change", syncProxyFields);
 
   $("#choose-key").addEventListener("click", async () => {
     const path = await dialogs.pickPrivateKey();
@@ -303,13 +335,33 @@ export function initDialogs(nextCallbacks: DialogCallbacks): void {
     }
   });
 
+  const editorDialog = $<HTMLDialogElement>("#editor-dialog");
+  const editor = $<HTMLTextAreaElement>("#file-editor");
+  const saveButton = $<HTMLButtonElement>("#save-remote-file");
+  const canCloseEditor = () => !saveButton.disabled
+    && (editor.value === originalEditorText || window.confirm(t("editor.discard")));
+  editorDialog.addEventListener("cancel", event => {
+    if (!canCloseEditor()) event.preventDefault();
+  });
+  editorDialog.addEventListener("close", () => {
+    if (editorDialog.open) return;
+    editor.value = "";
+    originalEditorText = "";
+  });
   document.querySelectorAll<HTMLButtonElement>(".close-editor").forEach(button =>
-    button.addEventListener("click", () => $<HTMLDialogElement>("#editor-dialog").close()),
+    button.addEventListener("click", () => {
+      if (canCloseEditor()) editorDialog.close();
+    }),
   );
-
-  $("#save-remote-file").addEventListener("click", () => void saveEditorContents());
-
-  $<HTMLTextAreaElement>("#file-editor").addEventListener("keydown", event => {
+  saveButton.addEventListener("click", () => {
+    if (editor.readOnly) {
+      setEditorMode(false);
+      editor.focus();
+    } else {
+      void saveEditorContents();
+    }
+  });
+  editorDialog.addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
       void saveEditorContents();

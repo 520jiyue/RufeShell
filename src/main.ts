@@ -29,6 +29,7 @@ import {
   initConnections,
   loadConnections,
   renderConnections,
+  syncConnectionStatuses,
   toggleSidebar,
 } from "./ui/connections.ts";
 import { initHistoryUI, openHistoryDialog, setHistorySendHandler } from "./ui/history.ts";
@@ -262,7 +263,7 @@ await initFilesPanel();
 await initTransfersUI();
 initDualFilesUI();
 initOpsUI();
-await initSessions(renderConnections);
+await initSessions(syncConnectionStatuses);
 initHistoryUI();
 initSnippetsUI();
 initTerminalTools();
