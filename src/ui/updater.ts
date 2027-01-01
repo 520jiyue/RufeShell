@@ -16,7 +16,7 @@ type UpdaterPhase =
   | "error";
 
 let phase: UpdaterPhase = "idle";
-let currentVersion = "1.3.8";
+let currentVersion = "1.3.9";
 let pendingUpdate: Update | null = null;
 let totalBytes: number | null = null;
 let downloadedBytes = 0;

@@ -1,5 +1,27 @@
 # Changelog / 更新日志
 
+## v1.3.9
+
+### 中文说明
+
+- **文件占用检测** — 在 Windows 上拖入文件或文件夹即可查看占用进程，无需先打开终端。WSL 和 SSH 会话可在运维面板中按路径查询。结束进程前会再次核对占用关系，切换主机或发行版后旧结果自动失效。
+- **窗口记忆** — 设置中新增「记住窗口大小和位置」，默认开启。修复了 Windows 下最大化退出后，重启再点还原时丢失原窗口尺寸和位置的问题。
+- **启动与滚动** — 首次打开会话时再加载终端组件，合并连续输出，减少连接卡片的重复渲染。大目录、双栏对比和进程列表只渲染可见区域附近的内容。
+- **文件浏览** — 在 SFTP 侧栏按 `Ctrl + F` 本地筛选、`Ctrl + L` 编辑路径、`Alt + ↑` 返回上级目录。切回同一目录时可复用 5 秒内的列表，按 `F5` 立即刷新。
+- **终端交互** — 快捷命令草稿按会话保留，从历史记录返回时可恢复原输入。修复中文宽字符后的搜索选区偏移，避免输入法选词时误发命令。
+- **文件操作修复** — 远程编辑保留原有 CRLF 换行，修改普通权限时保留特殊权限位。并发传输的冲突提示依次显示，双栏对比能识别大小相同但修改时间不同的文件。
+
+### English
+
+- **File lock inspector** — Drop a file or folder into the Windows inspector to see which processes are using it. In WSL and SSH sessions, enter a path in the operations panel. RufeShell checks ownership again before stopping a process and discards results when you switch hosts or distributions.
+- **Window memory** — Settings now includes “Remember window size and position”, enabled by default. On Windows, reopening a maximized window and clicking Restore returns it to its previous size and position.
+- **Startup and scrolling** — Terminal components load on the first session. Bursts of output are batched, unchanged connection cards are reused, and long file, comparison, and process lists render only rows near the viewport.
+- **File browsing** — In the SFTP sidebar, use `Ctrl + F` to filter locally, `Ctrl + L` to edit the path, and `Alt + ↑` to go up one level. Returning to a directory can reuse its listing for five seconds. Press `F5` to refresh immediately.
+- **Terminal input** — Quick command drafts survive session switches and history navigation. Search highlights now align after wide characters, and accepting an IME candidate no longer submits the command.
+- **File operations** — Remote edits preserve CRLF line endings, permission changes retain special bits, and simultaneous transfer conflicts get separate prompts. Dual-pane comparison also detects different modification times on equal-sized files.
+
+---
+
 ## v1.3.8
 
 ### Features
